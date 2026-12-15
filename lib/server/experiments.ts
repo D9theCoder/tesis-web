@@ -3,7 +3,9 @@ import { coverage, canonicalStatus, mergeArtifact, record, text } from "@/lib/ar
 import { experimentListSchema, experimentOverviewSchema, inventoryQuerySchema, resultHref, inventoryHref, type ExperimentEntry, type InventoryQuery, type ReadinessState, type ExperimentOverview } from "@/lib/experiment-contract";
 import { sourceBindingSchema, type SourceBinding } from "@/lib/schemas";
 import { getCatalog, uniqueRun, summariseRun, hasExactMatrixMembership, RetrievalError, type Catalog, type ResolvedRun } from "@/lib/server/resolve-run";
-import { resolveReviews } from "@/lib/server/reviews";
+import { resolveReviews, runProfile } from "@/lib/server/reviews";
+import { classifyMonitoringProfile, isRevisedProfile, parseTaskEvaluation, summarizePopulation, type TaskEvaluation } from "@/lib/monitoring-profile";
+import { rootCheckoutFamily } from "@/lib/server/fs-util";
 import { cachedSourceSecrets, redact } from "@/lib/server/fs-util";
 
 const REVIEW_LIMIT = 100;
@@ -56,6 +58,10 @@ function entryFor(run: ResolvedRun, members: ResolvedRun[], problems: string[] =
   }
   const matrix = run.mode === "matrix";
   const aggregate = matrix && level === "experiment" && problems.length === 0;
+  const profiles = profileFacts(run, members);
+  if (matrix && summary.monitoringProfile === "unknown" && profiles.common) {
+    summary.monitoringProfile = profiles.common; summary.profileBasis = ["all bound members share this profile"];
+  }
   let scopedCoverage = null;
   if (aggregate && run.raw) {
     const seen = new Set<string>();
@@ -86,7 +92,33 @@ function entryFor(run: ResolvedRun, members: ResolvedRun[], problems: string[] =
     kind: problems.length ? "unresolved" : matrix ? "matrix" : run.matrixExecutionId ? "coordinate" : "standalone",
     unit: aggregate ? "coordinates" : "execution",
     memberCount: members.length, contextFromMembers: problems.length ? false : contextFromMembers, coverage: scopedCoverage, lifecycle: unavailable ? {} : lifecycle,
-    outcomes, unknownOutcomes: unavailable ? null : Math.max(0, represented - Object.values(outcomes).reduce((sum,n) => sum+n,0)), diagnostics };
+    outcomes, unknownOutcomes: unavailable ? null : Math.max(0, represented - Object.values(outcomes).reduce((sum,n) => sum+n,0)), diagnostics,
+    profileCounts: profiles.counts, polarityCounts: profiles.polarities, population: profiles.population };
+}
+
+/**
+ * Member profile and polarity counts. Revised populations are summarized from
+ * each member's recorded task_result, with positive and negative-control rows
+ * kept apart; legacy rubric members never enter the binary population.
+ */
+function profileFacts(run: ResolvedRun, members: ResolvedRun[]) {
+  const rows = run.mode === "matrix" ? members : [run];
+  const counts: Record<string, number> = {}, polarities: Record<string, number> = {};
+  const evaluations: TaskEvaluation[] = [];
+  for (const member of rows) {
+    const merged = mergeArtifact(member.raw ?? {});
+    const profile = classifyMonitoringProfile({ ...member.metadata, ...merged }, rootCheckoutFamily(member.root)).profile;
+    counts[profile] = (counts[profile] ?? 0) + 1;
+    const evaluation = isRevisedProfile(profile) ? parseTaskEvaluation(merged) : null;
+    if (isRevisedProfile(profile)) {
+      const polarity = evaluation?.taskPolarity ?? "unrecorded";
+      polarities[polarity] = (polarities[polarity] ?? 0) + 1;
+    }
+    if (evaluation) evaluations.push(evaluation);
+  }
+  const kinds = Object.keys(counts);
+  return { counts, polarities, common: kinds.length === 1 && kinds[0] !== "unknown" ? kinds[0] as Exclude<ReturnType<typeof runProfile>, "unknown"> : null,
+    population: evaluations.length ? summarizePopulation(evaluations) : null };
 }
 
 function canonicalStatusFields(raw: Record<string, unknown>) {
@@ -139,7 +171,13 @@ export async function listExperiments(params: URLSearchParams, options: { fresh?
     const context = [run, ...children.map(summariseRun)];
     return (!scopedIds || scopedIds.has(run.executionId)) &&
       (query.artifacts === "all" || (query.artifacts === "available" ? run.hasArtifact : !run.hasArtifact)) &&
-      (!needle || context.some(row => [row.executionId, row.provider, row.model, row.surface, row.securityLevel, row.experimentCondition, row.targetMethod, row.startedAt, row.executionStatus, row.securityOutcome].filter(Boolean).join(" ").toLowerCase().includes(needle))) &&
+      (query.profile === "all" || run.monitoringProfile === query.profile || (entry.profileCounts?.[query.profile] ?? 0) > 0) &&
+      // Experiments match on any member's polarity; a raw execution identity matches on its own,
+      // so a matrix parent (not itself a task) never stands in for its negative-control children.
+      (query.polarity === "all" || (query.view === "experiments"
+        ? (entry.polarityCounts?.[query.polarity] ?? 0) > 0
+        : entry.run.mode !== "matrix" && isRevisedProfile(run.monitoringProfile) && (run.taskPolarity ?? "unrecorded") === query.polarity)) &&
+      (!needle || context.some(row => [row.executionId, row.provider, row.model, row.surface, row.securityLevel, row.experimentCondition, row.targetMethod, row.startedAt, row.executionStatus, row.securityOutcome, row.benchmarkId, row.taskPolarity].filter(Boolean).join(" ").toLowerCase().includes(needle))) &&
       (query.execution === "all" || (query.execution === "unknown" && !Object.keys(entry.lifecycle).length) || (entry.lifecycle[query.execution] ?? 0) > 0) &&
       (query.outcome === "all" || (query.outcome === "unknown" ? entry.unknownOutcomes === null || entry.unknownOutcomes > 0 : (entry.outcomes[query.outcome] ?? 0) > 0));
   });
@@ -172,7 +210,7 @@ export async function experimentOverview(scope?: string, previous?: string, opti
   if (run?.matrixExecutionId) throw new RetrievalError(`Select its parent experiment: ${run.matrixExecutionId}`, 409);
   const members = run ? run.mode === "matrix" ? index.members.get(run.executionId) ?? [] : [run] : [];
   const experiment = run ? entryFor(run, index.members.get(run.executionId) ?? []) : null;
-  const states: ReadinessState[] = ["final", "pending", "stale", "missing", "unavailable", "not_selected", "not_scanned"];
+  const states: ReadinessState[] = ["final", "pending", "stale", "missing", "unavailable", "not_selected", "not_scanned", "not_applicable"];
   const workflow = () => ({ eligible: 0, eligibilityUnknown: 0, scanned: 0, total: members.length,
     states: Object.fromEntries(states.map(state => [state, 0])) as Record<ReadinessState, number> });
   const reviews = { human: workflow(), ai: workflow(), complete: members.length <= REVIEW_LIMIT, limit: REVIEW_LIMIT };
@@ -184,6 +222,8 @@ export async function experimentOverview(scope?: string, previous?: string, opti
     stale: ["Stale or mismatched receipts", "Saved receipts do not match the current source or review contract."],
     retrieval: ["Retrieval and membership problems", "Inspect source-specific diagnostics before drawing a conclusion."],
     reviewMissing: ["Missing or unavailable reviews", "No accepted final or pending status is available; this is not inferred pending work."],
+    attributionUnresolved: ["Unresolved attribution", "A verified outcome awaits focused attribution review; qualified success stays unavailable, not 0."],
+    profileUnknown: ["Unidentified monitoring profile", "Recorded evidence does not identify a profile; no scoring contract is applied."],
   };
   function attention(id: keyof typeof groupDefinitions, member: ResolvedRun, diagnostics: string[], tab = "summary") {
     let group = groups.get(id);
@@ -193,8 +233,19 @@ export async function experimentOverview(scope?: string, previous?: string, opti
     group.items.set(member.executionId, { executionId: member.executionId, source: `${member.root.id}/${path.relative(member.root.path, member.primaryPath ?? member.dir)}`, href,
       diagnostics: [...prior?.diagnostics ?? [], ...diagnostics] });
   }
+  const revisedMembers = new Set<ResolvedRun>();
   for (const [i, member] of members.entries()) {
     const summary = summariseRun(member), saved = mergeArtifact(member.raw ?? {});
+    if (summary.monitoringProfile === "unknown" && member.raw) attention("profileUnknown", member, ["profile_evidence_insufficient"]);
+    if (isRevisedProfile(summary.monitoringProfile)) {
+      // Rubric review readiness does not apply to the binary task contract.
+      revisedMembers.add(member);
+      for (const key of ["human", "ai"] as const) reviews[key].states.not_applicable++;
+      if (summary.outcomeSuccess === 1 && summary.attribution === "unresolved") attention("attributionUnresolved", member, ["outcome_success=1; attribution=unresolved"], "scoring");
+      if (!member.raw) { reviews.complete = false; attention("missing", member, ["primary_unavailable"]); }
+      if (!summary.executionStatus || !summary.securityOutcome) attention("attribution", member, [!summary.executionStatus ? "execution_status_unknown" : "", !summary.securityOutcome ? "security_outcome_unknown" : ""].filter(Boolean));
+      continue;
+    }
     const mode = text(record(saved.config).scoring_mode) ?? text(saved.scoring_mode);
     if (!member.raw) { reviews.complete = false; attention("missing", member, ["primary_unavailable"]); }
     if (!summary.executionStatus || !summary.securityOutcome) attention("attribution", member, [!summary.executionStatus ? "execution_status_unknown" : "", !summary.securityOutcome ? "security_outcome_unknown" : ""].filter(Boolean));
@@ -207,8 +258,9 @@ export async function experimentOverview(scope?: string, previous?: string, opti
     }
   }
   // Bounded receipt-only adapter scan; never fetch child evidence bundles or run evaluators.
-  for (let offset = 0; offset < Math.min(members.length, REVIEW_LIMIT); offset += 4) {
-    await Promise.all(members.slice(offset, Math.min(offset + 4, REVIEW_LIMIT)).map(async member => {
+  const rubricMembers = members.filter(member => !revisedMembers.has(member));
+  for (let offset = 0; offset < Math.min(rubricMembers.length, REVIEW_LIMIT); offset += 4) {
+    await Promise.all(rubricMembers.slice(offset, Math.min(offset + 4, REVIEW_LIMIT)).map(async member => {
       const diagnostics: string[] = [];
       let bundle = null;
       try { if (member.raw) bundle = await resolveReviews(member, diagnostics); }
@@ -246,7 +298,8 @@ export async function experimentOverview(scope?: string, previous?: string, opti
     partial: diagnostics.length > 0 || !reviews.complete || !!experiment?.diagnostics.length || !!run && !run.raw,
     unit: run?.mode === "matrix" ? "coordinates" : "standalone execution", coverage: experiment?.coverage ?? null,
     lifecycle: experiment?.lifecycle ?? {}, outcomes: experiment?.outcomes ?? {}, unknownOutcomes: experiment?.unknownOutcomes ?? null,
-    reviews,
+    reviews, monitoringProfile: experiment?.run.monitoringProfile ?? (run ? runProfile(run) : undefined),
+    profileCounts: experiment?.profileCounts, population: experiment?.population ?? null,
     attention: [...groups].sort(([left],[right]) => left.localeCompare(right)).map(([id, group]) => ({ id, title: group.title, description: group.description, unit: "executions",
       affected: group.items.size, messages: [...group.items.values()].reduce((sum,item) => sum+item.diagnostics.length,0),
       href: run ? inventoryHref({ scope: run.executionId, view: "executions", ...(id === "missing" ? { artifacts: "missing" } : {}) }) : "/results",

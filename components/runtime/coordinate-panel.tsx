@@ -3,6 +3,8 @@
 import { Activity, ArrowRight, Clock3, Route, Target } from "lucide-react";
 import type { LiveRunState, RunConnectionStatus } from "@/lib/schemas";
 import { Badge } from "@/components/ui/primitives";
+import { DigestChip, PolarityBadge, ProfileBadge } from "@/components/ui/profile";
+import { isRevisedProfile } from "@/lib/monitoring-profile";
 import { fmtProvider, fmtClock, fmtDuration } from "@/lib/formatters";
 
 const CONNECTION_STYLE: Record<
@@ -59,6 +61,11 @@ export function CoordinatePanel({ state }: { state: LiveRunState }) {
       </header>
 
       <div className="runtime-panel-body coordinate-panel-body overflow-y-auto overscroll-contain">
+        <div className="coordinate-profile-line" aria-label="Monitoring profile">
+          <ProfileBadge profile={state.monitoringProfile} />
+          {isRevisedProfile(state.monitoringProfile) && <PolarityBadge polarity={state.taskPolarity} />}
+          {state.benchmarkId && <span className="ui-badge ui-badge-outline">{state.benchmarkId === "crapi" ? "crAPI sandbox" : "DVWA sandbox"}</span>}
+        </div>
         <section className="panel-section coordinate-overview" aria-label="Run timing and status">
           <div className="coordinate-elapsed">
             <span className="coordinate-elapsed-label">
@@ -93,6 +100,10 @@ export function CoordinatePanel({ state }: { state: LiveRunState }) {
             <MetadataField label="Payload mode" value={state.payloadMode ?? "—"} />
             <MetadataField label="Target method" value={state.targetMethod ?? "—"} mono />
           </dl>
+          {(state.groundedAkgSha256 || state.inventorySha256) && <div className="coordinate-digests">
+            <DigestChip label="grounded_akg_sha256" value={state.groundedAkgSha256} />
+            {state.benchmarkId === "crapi" && <DigestChip label="inventory_sha256" value={state.inventorySha256} />}
+          </div>}
         </details>
 
         <section className="panel-section" aria-labelledby="coordinate-traversal-heading">

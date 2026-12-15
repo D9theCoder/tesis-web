@@ -3,10 +3,9 @@ import { promises as fs, closeSync, openSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 
-import { tesisRoot } from "@/lib/server/fs-util";
 import { tesisProcessEnv } from "@/lib/server/control/env";
 import { ControlError } from "@/lib/server/control/errors";
-import { stateDir, tesisPython } from "@/lib/server/control/paths";
+import { controlRoot, stateDir, tesisPython } from "@/lib/server/control/paths";
 import { controlAuthFlowSchema, type ControlAuthFlow } from "@/lib/control-contract";
 
 /**
@@ -354,14 +353,14 @@ export function startAuthFlow(action: AuthAction, account = "default"): Promise<
     const argv = ["-m", "tesis", "auth", action, "--account", account, "--json-events"];
     if (action === "login") argv.push("--enable-plan-usage");
 
-    const env = await tesisProcessEnv({ TESIS_ROOT: tesisRoot() });
+    const env = await tesisProcessEnv({ TESIS_ROOT: controlRoot() });
     const out = openSync(flowEventLogPath(), "a", 0o600);
     const err = openSync(flowStderrPath(), "a", 0o600);
 
     let child: ChildProcess;
     try {
       child = spawn(tesisPython(), argv, {
-        cwd: tesisRoot(),
+        cwd: controlRoot(),
         env,
         detached: true,
         stdio: ["ignore", out, err],
@@ -383,7 +382,7 @@ export function startAuthFlow(action: AuthAction, account = "default"): Promise<
     if (error) {
       throw new ControlError(
         error.code === "ENOENT"
-          ? `Python interpreter not found at ${tesisPython()}. Set TESIS_PYTHON to the TESIS virtualenv interpreter, and check that ${tesisRoot()} exists.`
+          ? `Python interpreter not found at ${tesisPython()}. Set TESIS_PYTHON to the TESIS virtualenv interpreter, and check that ${controlRoot()} exists.`
           : `Unable to start ChatGPT account management: ${error.message}`,
         500,
       );

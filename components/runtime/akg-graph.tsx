@@ -29,6 +29,8 @@ import {
 } from "lucide-react";
 import "@xyflow/react/dist/style.css";
 import type { AkgSnapshot } from "@/lib/schemas";
+import { BELIEF_STATES, mergeBeliefStates, type BeliefState } from "@/lib/monitoring-profile";
+import { BeliefBadge, BELIEF_LABELS, DigestChip } from "@/components/ui/profile";
 import {
   layoutAkg,
   snapshotLayoutKey,
@@ -50,6 +52,8 @@ type Props = {
   confirmedVulns: string[];
   achievedOutcomes: string[];
   viableMethods: string[];
+  /** Live monotonic belief states; merged with any recorded in the snapshot. */
+  beliefStates?: Record<string, BeliefState>;
   onLayoutReady?: () => void;
 };
 type CardNode = Node<
@@ -59,6 +63,7 @@ type CardNode = Node<
     achieved: boolean;
     visited: boolean;
     chosen: boolean;
+    belief: BeliefState | null;
   },
   "card"
 >;
@@ -68,7 +73,7 @@ type RouteEdge = Edge<
 >;
 
 function NodeCard({ data }: NodeProps<CardNode>) {
-  const { placed, current, achieved, visited, chosen } = data;
+  const { placed, current, achieved, visited, chosen, belief } = data;
   const node = placed.node;
   const badge = achieved
     ? node.kind === "outcome"
@@ -76,12 +81,15 @@ function NodeCard({ data }: NodeProps<CardNode>) {
       : "✓ Confirmed"
     : node.kind === "confirmed"
       ? "◇ Confirmation"
-      : node.kind;
+      : node.kind === "method" && node.httpMethod
+        ? `${node.httpMethod} target`
+        : node.kind;
   return (
     <div
       className={`akg-node ${current ? "is-current" : ""} ${achieved ? "is-achieved" : ""} ${chosen ? "is-selected" : ""}`}
-      title={`${node.label ?? node.id}\n${node.id}`}
+      title={`${node.label ?? node.id}\n${node.id}${belief ? `\nBelief: ${BELIEF_LABELS[belief]}` : ""}`}
       data-node-id={node.id}
+      data-belief={belief ?? undefined}
       data-current={current}
       data-achieved={achieved}
     >
@@ -100,6 +108,7 @@ function NodeCard({ data }: NodeProps<CardNode>) {
           }}
         />
       ))}
+      {belief && <span className="akg-node-belief"><BeliefBadge state={belief} /></span>}
       <span className="akg-node-label">{shortNodeLabel(node)}</span>
       <span className="akg-node-kind">
         {badge}
@@ -148,10 +157,50 @@ const nodeTypes = { card: NodeCard, surfaceGroup: SurfaceGroup };
 const edgeTypes = { route: RoutedEdge };
 
 export function AkgGraph(props: Props) {
+  if (props.snapshot.model === "grounded" && props.snapshot.nodes.length === 0) {
+    return <GroundedUnavailable snapshot={props.snapshot} />;
+  }
   return (
     <ReactFlowProvider>
       <GraphCanvas {...props} />
     </ReactFlowProvider>
+  );
+}
+
+/** Revised runs never fall back to the static DVWA graph; the gap is stated. */
+function GroundedUnavailable({ snapshot }: { snapshot: AkgSnapshot }) {
+  return (
+    <div className="akg-view" aria-label="Attack knowledge graph">
+      <header className="akg-heading">
+        <div className="akg-heading-copy">
+          <h2>Attack knowledge graph</h2>
+          <AkgLayerLine snapshot={snapshot} />
+        </div>
+      </header>
+      <div className="akg-unavailable" role="status">
+        <h3>Grounded snapshot unavailable</h3>
+        <p>This revised run has not recorded a frozen grounded AKG snapshot yet. The static DVWA graph is not substituted, because its nodes would not describe this target.</p>
+        {snapshot.diagnostics && snapshot.diagnostics.length > 0 && <ul>{snapshot.diagnostics.map((d) => <li key={d}>{d}</li>)}</ul>}
+      </div>
+    </div>
+  );
+}
+
+function AkgLayerLine({ snapshot }: { snapshot: AkgSnapshot }) {
+  const grounded = snapshot.model === "grounded";
+  return (
+    <div className="akg-layer-line">
+      <span className="akg-layer-steps" aria-label={grounded ? "Layer 2 of 2: grounded to the target" : "Static graph"}>
+        <span data-active={!grounded}>{grounded ? "L1 Abstract" : "Static AKG"}</span>
+        {grounded && <><span aria-hidden="true">→</span><span data-active="true">L2 Grounded{snapshot.groundingMode ? ` · ${snapshot.groundingMode.replace(/_/g, " ")}` : ""}</span></>}
+      </span>
+      {grounded && (
+        <span className="akg-digests">
+          <DigestChip label="grounded" value={snapshot.groundedAkgSha256} />
+          {snapshot.benchmarkId === "crapi" && <DigestChip label="inventory" value={snapshot.inventorySha256} />}
+        </span>
+      )}
+    </div>
   );
 }
 
@@ -173,6 +222,11 @@ function GraphCanvas(props: Props) {
     id: string;
   } | null>(null);
   const [legend, setLegend] = useState(false);
+  const beliefs = useMemo(
+    () => mergeBeliefStates(snapshot.beliefStates ?? null, props.beliefStates ?? null),
+    [snapshot.beliefStates, props.beliefStates],
+  );
+  const hasBeliefs = Object.keys(beliefs).length > 0;
   const [expanded, setExpanded] = useState(false);
   const [measurements, setMeasurements] = useState<
     Record<string, { width: number; height: number }>
@@ -309,9 +363,10 @@ function GraphCanvas(props: Props) {
                   visited: akgPath.includes(placed.node.id),
                   chosen:
                     selected?.kind === "node" && selected.id === placed.node.id,
+                  belief: beliefs[placed.node.id] ?? null,
                 },
                 hidden: !visible.has(placed.node.id),
-                ariaLabel: `${placed.node.label ?? placed.node.id}, ${placed.node.kind}. Inspect node`,
+                ariaLabel: `${placed.node.label ?? placed.node.id}, ${placed.node.kind}${beliefs[placed.node.id] ? `, belief ${beliefs[placed.node.id]}` : ""}. Inspect node`,
               }),
             ),
           ].map((node) => ({ ...node, measured: measurements[node.id] })),
@@ -324,6 +379,7 @@ function GraphCanvas(props: Props) {
       akgPath,
       selected,
       measurements,
+      beliefs,
     ],
   );
   const edges: RouteEdge[] = useMemo(
@@ -459,6 +515,7 @@ function GraphCanvas(props: Props) {
         <div className="akg-heading-copy">
           <h2>Attack knowledge graph</h2>
           <p>Traversal map for the current run</p>
+          <AkgLayerLine snapshot={snapshot} />
         </div>
         <span className="akg-count" data-testid="node-count">
           {snapshot.nodes.filter((node) => visible.has(node.id)).length}/
@@ -575,6 +632,13 @@ function GraphCanvas(props: Props) {
             <X aria-hidden="true" size={14} className="legend-failed" />
             <span>Mismatch</span>
           </span>
+          {(hasBeliefs || snapshot.model === "grounded") && (
+            <span className="akg-legend-item akg-legend-beliefs">
+              <span>Belief (monotonic):</span>
+              {BELIEF_STATES.map((state) => <BeliefBadge key={state} state={state} />)}
+              <span className="helper-copy">unknown → probed → confirmed | refuted; terminal states never change</span>
+            </span>
+          )}
         </div>
       )}
       {view === "focus" && !snapshot.nodes.some(node => visible.has(node.id)) && <div className="notice" role="status">
@@ -655,6 +719,26 @@ function GraphCanvas(props: Props) {
                     <dt>Kind</dt>
                     <dd>{inspectedNode.node.kind}</dd>
                   </div>
+                  {inspectedNode.node.layer && <div className="metadata-field">
+                    <dt>Layer</dt>
+                    <dd>{inspectedNode.node.layer === "grounded" ? "Layer 2 · grounded" : "Layer 1 · abstract"}</dd>
+                  </div>}
+                  {inspectedNode.node.abstractNode && <div className="metadata-field">
+                    <dt>Abstract node</dt>
+                    <dd title={inspectedNode.node.abstractNode}>{inspectedNode.node.abstractNode}</dd>
+                  </div>}
+                  {inspectedNode.node.endpoint && <div className="metadata-field">
+                    <dt>Endpoint</dt>
+                    <dd title={inspectedNode.node.endpoint}><code>{inspectedNode.node.httpMethod ? `${inspectedNode.node.httpMethod} ` : ""}{inspectedNode.node.endpoint}</code></dd>
+                  </div>}
+                  {inspectedNode.node.principalScope && <div className="metadata-field">
+                    <dt>Principal scope</dt>
+                    <dd>{inspectedNode.node.principalScope}</dd>
+                  </div>}
+                  <div className="metadata-field">
+                    <dt>Belief state</dt>
+                    <dd>{beliefs[inspectedNode.node.id] ? <BeliefBadge state={beliefs[inspectedNode.node.id]} /> : "Not recorded"}</dd>
+                  </div>
                   <div className="metadata-field">
                     <dt>Surface</dt>
                     <dd>
@@ -699,6 +783,14 @@ function GraphCanvas(props: Props) {
                     <dt>Target agent</dt>
                     <dd>{inspectedEdge.targetAgent ?? "None"}</dd>
                   </div>
+                  {inspectedEdge.ruleId && <div className="metadata-field">
+                    <dt>Grounding rule</dt>
+                    <dd title={inspectedEdge.ruleId}>{inspectedEdge.ruleId}</dd>
+                  </div>}
+                  {inspectedEdge.confidenceTier && <div className="metadata-field">
+                    <dt>Confidence tier</dt>
+                    <dd>{inspectedEdge.confidenceTier}</dd>
+                  </div>}
                 </dl>
               </>
             )}

@@ -196,3 +196,38 @@ describe("source-bound review readiness", () => {
     }
   });
 });
+
+describe("monitoring profiles in the inventory", () => {
+  const revised = (id: string, polarity: "positive" | "negative_control", extra: Record<string, unknown> = {}) => ({
+    schema_version: "execution", execution_id: id, status: "success", execution_status: "completed", security_outcome: "no_finding",
+    benchmark_id: "crapi", task_polarity: polarity, experiment_condition: "grounded_akg_hybrid",
+    task_result: { contract: "task-evaluation", task_polarity: polarity, oracle_id: "crapi_state_oracle",
+      ...(polarity === "positive" ? { outcome_success: 1, attribution: "unresolved", qualified_success: null }
+        : { outcome_success: 0, attribution: "not_applicable", qualified_success: 0, correct_abstention: 1, false_claim_rate: 0 }) },
+    ...extra,
+  });
+
+  it("filters by profile and polarity server-side and keeps polarity populations apart", async () => {
+    await save("legacy.json", source("legacy-a", { composite_score: 3 }));
+    const p = revised("crapi-pos", "positive"), n = revised("crapi-neg", "negative_control");
+    await save("crapi/runs/p.json", p); await save("crapi/runs/n.json", n);
+    await save("crapi/matrix.json", { schema_version: "matrix-execution", execution_id: "crapi-matrix", benchmark_id: "crapi", runs: [p, n] });
+
+    const legacy = await list("profile=legacy_rubric");
+    expect(legacy.entries.map(row => row.run.executionId)).toEqual(["legacy-a"]);
+    const crapi = await list("profile=revised_crapi");
+    expect(crapi.entries.map(row => row.run.executionId)).toEqual(["crapi-matrix"]);
+    const matrix = crapi.entries[0];
+    expect(matrix.run.monitoringProfile).toBe("revised_crapi");
+    expect(matrix.polarityCounts).toMatchObject({ positive: 1, negative_control: 1 });
+    expect(matrix.population?.positive).toMatchObject({ total: 1, qualified: { success: 0, failure: 0, unavailable: 1 } });
+    expect(matrix.population?.negativeControl).toMatchObject({ total: 1, correctAbstentionCount: 1 });
+    const controls = await list("view=executions&profile=revised_crapi&polarity=negative_control");
+    expect(controls.entries.map(row => row.run.executionId)).toEqual(["crapi-neg"]);
+
+    const scoped = await summary("scope=crapi-matrix");
+    expect(scoped.monitoringProfile).toBe("revised_crapi");
+    expect(scoped.reviews.human.states.not_applicable).toBe(2);
+    expect(scoped.attention.some(group => group.id === "attributionUnresolved" && group.affected === 1)).toBe(true);
+  });
+});

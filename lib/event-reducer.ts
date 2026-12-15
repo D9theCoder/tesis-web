@@ -7,6 +7,7 @@ import type {
 } from "@/lib/schemas";
 import { canonicalStatus, workflowProgress } from "@/lib/artifact-contract";
 import { asNum, asStr, extractText, normalizeRunStatus } from "@/lib/formatters";
+import { classifyMonitoringProfile, isKnownProfile, mergeBeliefStates } from "@/lib/monitoring-profile";
 
 /**
  * Monotonic reducer over the redacted runtime event journal.
@@ -147,7 +148,36 @@ export function initialState(executionId?: string | null): LiveRunState {
     metrics: emptyMetrics(),
     hasArtifact: false,
     artifactReady: false,
+    monitoringProfile: "unknown",
+    benchmarkId: null,
+    taskPolarity: null,
+    groundedAkgSha256: null,
+    inventorySha256: null,
+    beliefStates: {},
   };
+}
+
+const SHA256 = /^[a-f0-9]{64}$/;
+/**
+ * Profile identity is write-once from recorded event data; belief states merge
+ * monotonically (`unknown → probed → {confirmed | refuted}`), so a stale
+ * snapshot can never regress a terminal belief.
+ */
+function applyProfileIdentity(next: LiveRunState, data: Record<string, unknown>) {
+  const declared = data.monitoring_profile;
+  if (next.monitoringProfile === "unknown" && isKnownProfile(declared)) next.monitoringProfile = declared;
+  const benchmark = data.benchmark_id;
+  if (!next.benchmarkId && (benchmark === "dvwa" || benchmark === "crapi")) next.benchmarkId = benchmark;
+  const polarity = data.task_polarity;
+  if (!next.taskPolarity && (polarity === "positive" || polarity === "negative_control")) next.taskPolarity = polarity;
+  for (const [key, field] of [["grounded_akg_sha256", "groundedAkgSha256"], ["inventory_sha256", "inventorySha256"]] as const) {
+    const value = data[key];
+    if (!next[field] && typeof value === "string" && SHA256.test(value)) next[field] = value;
+  }
+  const beliefs = data.belief_states ?? data.belief_state;
+  if (beliefs && typeof beliefs === "object" && !Array.isArray(beliefs)) {
+    next.beliefStates = mergeBeliefStates(next.beliefStates, beliefs as Record<string, unknown>);
+  }
 }
 
 function monotonicMax(current: number, candidate: number | null | undefined): number {
@@ -275,6 +305,7 @@ export function reduceEvents(
     }
     if (event.event_type.startsWith("matrix.run.") && !owner) { next.diagnostics = [...next.diagnostics, "child_event_identity_missing"]; continue; }
     const data = event.data ?? {};
+    applyProfileIdentity(next, data);
     const type = event.event_type.startsWith("matrix.run.") ? event.event_type.replace("matrix.run.", "run.") : event.event_type;
     const ts = event.timestamp ?? 0;
     const workflow = workflowProgress(data);
@@ -446,6 +477,11 @@ export function reduceEvents(
     }
   }
 
+  if (next.monitoringProfile === "unknown") {
+    const evidence = { benchmark_id: next.benchmarkId, grounded_akg_sha256: next.groundedAkgSha256,
+      experiment_condition: next.experimentCondition, ...(Object.keys(next.beliefStates).length ? { belief_states: next.beliefStates } : {}) };
+    next.monitoringProfile = classifyMonitoringProfile(evidence).profile;
+  }
   next.conversation = next.conversation.slice(-300);
   next.elapsedMs = computeElapsed(next);
   next.status = normalizeRunStatus(options.status ?? next.status);

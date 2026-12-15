@@ -1,7 +1,7 @@
 import { promises as fs } from "node:fs";
 
-import { tesisRoot } from "@/lib/server/fs-util";
-import { profileEnvPath } from "@/lib/server/control/paths";
+import { controlRoot, profileEnvPath } from "@/lib/server/control/paths";
+import { activeControlProfile, type ControlProfile } from "@/lib/server/control/profile";
 
 /**
  * Environment handling for spawned TESIS processes.
@@ -46,16 +46,18 @@ async function readEnvFile(file: string): Promise<Record<string, string>> {
  * operator's explicit shell override keeps winning, matching the loader's
  * `override=False` dotenv behaviour.
  */
-export async function tesisProcessEnv(extra: Record<string, string> = {}): Promise<NodeJS.ProcessEnv> {
+export async function tesisProcessEnv(extra: Record<string, string> = {}, profile: ControlProfile = activeControlProfile()): Promise<NodeJS.ProcessEnv> {
   const merged: NodeJS.ProcessEnv = { ...process.env };
-  const checkout = await readEnvFile(`${tesisRoot()}/.env`);
-  const profile = await readEnvFile(profileEnvPath());
-  for (const layer of [checkout, profile]) {
+  const checkout = await readEnvFile(`${controlRoot(profile)}/.env`);
+  const webProfile = await readEnvFile(profileEnvPath());
+  for (const layer of [checkout, webProfile]) {
     for (const [name, value] of Object.entries(layer)) {
       if (merged[name] === undefined) merged[name] = value;
     }
   }
   merged.PYTHONUNBUFFERED = "1";
-  merged.TESIS_ROOT = tesisRoot();
+  merged.TESIS_ROOT = controlRoot(profile);
+  // The bridge reads the profile id to pick the config template; never a request value.
+  merged.TESIS_WEB_PROFILE = profile;
   return { ...merged, ...extra };
 }

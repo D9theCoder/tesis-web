@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 
-import { tesisRoot } from "@/lib/server/fs-util";
-import { BRIDGE_TIMEOUT_MS, bridgeScriptPath, profileConfigPath, tesisPython } from "@/lib/server/control/paths";
+import { BRIDGE_TIMEOUT_MS, bridgeScriptPath, controlRoot, profileConfigPath, sourceConfigPath, tesisPython } from "@/lib/server/control/paths";
+import { activeControlProfile, type ControlProfile } from "@/lib/server/control/profile";
 import { tesisProcessEnv } from "@/lib/server/control/env";
 import { ControlError } from "@/lib/server/control/errors";
 
@@ -21,15 +21,17 @@ export async function runBridge<T extends BridgeResult = BridgeResult>(
   command: string,
   payload: Record<string, unknown> = {},
   timeoutMs = BRIDGE_TIMEOUT_MS,
+  profile: ControlProfile = activeControlProfile(),
 ): Promise<T> {
   const env = await tesisProcessEnv({
-    TESIS_ROOT: tesisRoot(),
-    TESIS_WEB_CONFIG_PATH: profileConfigPath(),
-  });
+    TESIS_ROOT: controlRoot(profile),
+    TESIS_WEB_CONFIG_PATH: profileConfigPath(profile),
+    TESIS_WEB_SOURCE_CONFIG: sourceConfigPath(profile),
+  }, profile);
 
   return new Promise<T>((resolve, reject) => {
-    const child = spawn(tesisPython(), [bridgeScriptPath(), command], {
-      cwd: tesisRoot(),
+    const child = spawn(tesisPython(profile), [bridgeScriptPath(), command], {
+      cwd: controlRoot(profile),
       env,
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -68,7 +70,7 @@ export async function runBridge<T extends BridgeResult = BridgeResult>(
     child.on("error", (error: NodeJS.ErrnoException) => {
       const hint =
         error.code === "ENOENT"
-          ? `Python interpreter not found at ${tesisPython()}. Set TESIS_PYTHON to the TESIS virtualenv interpreter.`
+          ? `Python interpreter not found at ${tesisPython(profile)}. Set TESIS_PYTHON (or TESIS_LEGACY_PYTHON / TESIS_REVISED_PYTHON) to the TESIS virtualenv interpreter.`
           : error.message;
       finish(new ControlError(`Unable to run the TESIS bridge: ${hint}`, 500));
     });

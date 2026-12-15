@@ -8,6 +8,7 @@ import { Badge, Button, Tabs } from "@/components/ui/primitives";
 import { DoctorPanel } from "@/components/control/doctor-panel";
 import { LaunchWizard } from "@/components/control/launch-wizard";
 import { RunConsole } from "@/components/control/run-console";
+import { ProfileSwitcher } from "@/components/control/profile-switcher";
 import { fetchControlJobs, fetchControlSchema } from "@/lib/api-client";
 import type { ControlSchema } from "@/lib/control-contract";
 import { jobModeLabel } from "@/lib/control-options";
@@ -117,6 +118,8 @@ export function ControlPage({ initialSchema }: { initialSchema?: ControlSchema |
         </div>
       </header>
 
+      <ProfileSwitcher state={schema?.profile} controlEnabled={controlEnabled} runActive={Boolean(activeRun)} onChanged={refreshAll} />
+
       {schemaResource.error ? (
         <p className="notice notice-error" role="alert">
           {schemaResource.error}
@@ -156,6 +159,8 @@ export function ControlPage({ initialSchema }: { initialSchema?: ControlSchema |
         <div hidden={tab !== "launch"}>
           {schema ? (
             <LaunchWizard
+              // A different profile means a different checkout and template: start a fresh draft.
+              key={schema?.profile?.active ?? "default"}
               schema={schema}
               disabled={!controlEnabled || schemaPending}
               onStarted={openRuns}

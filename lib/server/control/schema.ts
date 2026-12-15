@@ -8,6 +8,7 @@ import {
 } from "@/lib/server/control/config-store";
 import { controlAvailability } from "@/lib/server/control/guard";
 import { activeRun } from "@/lib/server/control/jobs";
+import { activeControlProfile, controlProfileOptions, pinnedControlProfile } from "@/lib/server/control/profile";
 import {
   profileConfigPath,
   profileEnvPath,
@@ -35,6 +36,8 @@ let pending: { fingerprint: string; payload: Promise<SchemaPayload> } | null = n
 /** Identity of the documents the schema is derived from; changes on any write. */
 async function fingerprint(): Promise<string> {
   const targets = [profileConfigPath(), profileEnvPath(), sourceConfigPath()];
+  // The active profile selects which documents are read, so it is part of the identity.
+  const profile = activeControlProfile();
   const stamps = await Promise.all(
     targets.map(async (target) => {
       try {
@@ -45,7 +48,7 @@ async function fingerprint(): Promise<string> {
       }
     }),
   );
-  return stamps.join("|");
+  return [profile, ...stamps].join("|");
 }
 
 function readOnce(key: string): Promise<SchemaPayload> {
@@ -70,5 +73,6 @@ export async function loadControlSchema(): Promise<ControlSchema> {
     ...payload,
     control: controlAvailability(),
     activeJob: await activeRun(),
+    profile: { active: activeControlProfile(), pinned: pinnedControlProfile() !== null, options: controlProfileOptions() },
   });
 }

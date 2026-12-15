@@ -202,3 +202,4 @@
     margin-bottom: 18px;
   }
 }
+.scopeBadges { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }

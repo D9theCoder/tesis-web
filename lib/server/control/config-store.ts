@@ -5,8 +5,8 @@ import { runBridge } from "@/lib/server/control/bridge";
 import {
   profileConfigPath,
   sourceConfigPath,
-  stateDir,
 } from "@/lib/server/control/paths";
+import { activeControlProfile, type ControlProfile } from "@/lib/server/control/profile";
 
 /**
  * The web-owned settings profile.
@@ -16,7 +16,7 @@ import {
  * into the checkout stays a separate, explicit operator action.
  */
 
-const SEED_CONFIG = `# TESIS web profile. Seeded because the checkout has no config.yaml.
+const LEGACY_SEED_CONFIG = `# TESIS web profile. Seeded because the checkout has no config.yaml.
 # Every value can be edited from the Settings page.
 target_url: http://localhost/dvwa
 provider: gemini
@@ -119,10 +119,48 @@ export type SavePayload = {
   fieldErrors?: Record<string, string>;
 };
 
+/**
+ * Minimal revised-line seeds, used only when the checkout has no template.
+ * Loopback targets only; credentials stay as `${VAR}` references.
+ */
+const REVISED_DVWA_SEED_CONFIG = `# TESIS web profile (Revised DVWA). Seeded because the checkout has no config.yaml.
+benchmark_id: dvwa
+target_url: http://localhost/dvwa
+provider: gemini
+level: low
+surface: sqli
+payload_mode: hybrid
+experiment_condition: grounded_akg_hybrid
+candidate_budget: 10
+iterations: 10
+repeats: 1
+output_dir: results
+report_format: both
+matrix: false
+`;
+const REVISED_CRAPI_SEED_CONFIG = `# TESIS web profile (Revised crAPI). Seeded because the checkout has no config_crapi.yaml.
+benchmark_id: crapi
+target_url: http://127.0.0.1:8888
+provider: gemini
+level: low
+surface: access_control
+payload_mode: hybrid
+experiment_condition: grounded_akg_hybrid
+candidate_budget: 10
+iterations: 10
+repeats: 1
+output_dir: results
+report_format: both
+matrix: false
+`;
+function seedFor(profile: ControlProfile): string {
+  return profile === "revised_crapi" ? REVISED_CRAPI_SEED_CONFIG : profile === "revised_dvwa" ? REVISED_DVWA_SEED_CONFIG : LEGACY_SEED_CONFIG;
+}
+
 /** Create the web profile on first use without touching the checkout. */
-export async function ensureProfile(): Promise<string> {
-  const target = profileConfigPath();
-  await fs.mkdir(stateDir(), { recursive: true });
+export async function ensureProfile(profile: ControlProfile = activeControlProfile()): Promise<string> {
+  const target = profileConfigPath(profile);
+  await fs.mkdir(path.dirname(target), { recursive: true });
   try {
     await fs.access(target);
     return target;
@@ -131,7 +169,7 @@ export async function ensureProfile(): Promise<string> {
   }
   let sourceAvailable = false;
   try {
-    await fs.access(sourceConfigPath());
+    await fs.access(sourceConfigPath(profile));
     sourceAvailable = true;
   } catch {
     /* The checkout has no config.yaml; fall back to the minimal document. */
@@ -139,11 +177,10 @@ export async function ensureProfile(): Promise<string> {
   if (sourceAvailable) {
     // The Python bridge owns TESIS configuration semantics, including relative
     // scoring JSON paths that must keep their meaning outside the checkout.
-    await runBridge("seed-profile");
+    await runBridge("seed-profile", {}, undefined, profile);
     return target;
   }
-  await fs.mkdir(path.dirname(target), { recursive: true });
-  await fs.writeFile(target, SEED_CONFIG, { encoding: "utf8", mode: 0o600 });
+  await fs.writeFile(target, seedFor(profile), { encoding: "utf8", mode: 0o600 });
   return target;
 }
 

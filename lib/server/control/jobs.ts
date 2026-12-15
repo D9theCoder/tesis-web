@@ -3,14 +3,15 @@ import { randomUUID } from "node:crypto";
 import { promises as fs, closeSync, openSync } from "node:fs";
 import path from "node:path";
 
-import { tesisRoot } from "@/lib/server/fs-util";
 import { ControlError } from "@/lib/server/control/errors";
 import { tesisProcessEnv } from "@/lib/server/control/env";
 import {
+  controlRoot,
   jobsDir,
   profileConfigPath,
   tesisPython,
 } from "@/lib/server/control/paths";
+import { activeControlProfile, type ControlProfile } from "@/lib/server/control/profile";
 import { ensureProfile } from "@/lib/server/control/config-store";
 
 /**
@@ -38,6 +39,9 @@ export type JobRecord = {
   signal: string | null;
   argv: string[];
   configPath: string;
+  /** Control profile captured at launch, so detail and cancel survive a later profile switch. */
+  profile?: ControlProfile;
+  checkoutRoot?: string;
   result: Record<string, unknown> | null;
   error: string | null;
   cancelRequestedAt: string | null;
@@ -257,19 +261,21 @@ export async function startJob(kind: JobKind, mode: JobMode): Promise<JobView> {
       );
     }
   }
-  const configPath = await ensureProfile();
+  const profile = activeControlProfile();
+  const configPath = await ensureProfile(profile);
+  const checkoutRoot = controlRoot(profile);
   const id = randomUUID();
   const argv = buildArgv(kind, mode, configPath);
   await fs.mkdir(jobsDir(), { recursive: true });
 
-  const env = await tesisProcessEnv({ TESIS_ROOT: tesisRoot() });
+  const env = await tesisProcessEnv({ TESIS_ROOT: checkoutRoot }, profile);
   const out = openSync(resultPath(id), "a", 0o600);
   const err = openSync(logPath(id), "a", 0o600);
 
   let child: ChildProcess;
   try {
-    child = spawn(tesisPython(), argv, {
-      cwd: tesisRoot(),
+    child = spawn(tesisPython(profile), argv, {
+      cwd: checkoutRoot,
       env,
       detached: true,
       stdio: ["ignore", out, err],
@@ -299,6 +305,8 @@ export async function startJob(kind: JobKind, mode: JobMode): Promise<JobView> {
     signal: null,
     argv,
     configPath,
+    profile,
+    checkoutRoot,
     result: null,
     error: null,
     cancelRequestedAt: null,
@@ -319,7 +327,7 @@ export async function startJob(kind: JobKind, mode: JobMode): Promise<JobView> {
   if (error) {
     throw new ControlError(
       error.code === "ENOENT"
-        ? `Python interpreter not found at ${tesisPython()}. Set TESIS_PYTHON to the TESIS virtualenv interpreter, and check that ${tesisRoot()} exists.`
+        ? `Python interpreter not found at ${tesisPython(profile)}. Set TESIS_PYTHON to the TESIS virtualenv interpreter, and check that ${checkoutRoot} exists.`
         : `Unable to start TESIS: ${error.message}`,
       500,
     );

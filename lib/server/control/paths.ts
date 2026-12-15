@@ -1,14 +1,22 @@
 import path from "node:path";
 
-import { tesisRoot } from "@/lib/server/fs-util";
+import {
+  activeControlProfile,
+  checkoutRootFor,
+  pythonOverrideFor,
+  sourceConfigNameFor,
+  type ControlProfile,
+} from "@/lib/server/control/profile";
 
 /**
  * Server-side paths for the TESIS web control plane.
  *
- * The web never writes into the TESIS checkout: edited settings live in a
- * web-owned profile that is passed to the runtime with `--config`. Artifacts
- * still land under `TESIS_ROOT/results` because the runtime resolves its
- * relative `output_dir` against the checkout it runs from.
+ * The web never writes into a TESIS checkout: edited settings live in a
+ * web-owned, profile-scoped document passed to the runtime with `--config`.
+ * Artifacts still land under the selected checkout's `results/` directory
+ * because the runtime resolves its relative `output_dir` against the checkout
+ * it runs from. Every helper takes the control profile (an enum) and maps it
+ * to a fixed server-side location.
  */
 
 /** Repository root of this Next.js app; route handlers run with it as cwd. */
@@ -22,7 +30,7 @@ export function bridgeScriptPath(): string {
 }
 
 /**
- * Web-owned state: the settings profile and job registry.
+ * Web-owned state: the settings profiles and job registry.
  * Configurable so tests and multiple checkouts do not share a queue.
  */
 export function stateDir(): string {
@@ -30,28 +38,38 @@ export function stateDir(): string {
   return configured ? path.resolve(configured) : path.join(appRoot(), ".tesis-web");
 }
 
-export function profileConfigPath(): string {
-  return path.join(stateDir(), "config.yaml");
+/** Checkout the selected profile runs from. */
+export function controlRoot(profile: ControlProfile = activeControlProfile()): string {
+  return checkoutRootFor(profile);
 }
 
-/** The TESIS checkout document the web profile was seeded from. */
-export function sourceConfigPath(): string {
-  return path.join(tesisRoot(), "config.yaml");
+/**
+ * Web settings document for a profile. `legacy_rubric` keeps the historical
+ * `.tesis-web/config.yaml`; revised profiles get their own documents so a DVWA
+ * and a crAPI study never share one config.
+ */
+export function profileConfigPath(profile: ControlProfile = activeControlProfile()): string {
+  if (profile === "legacy_rubric") return path.join(stateDir(), "config.yaml");
+  return path.join(stateDir(), "profiles", profile, "config.yaml");
+}
+
+/** The TESIS checkout document the web profile was seeded from (`config.yaml` or `config_crapi.yaml`). */
+export function sourceConfigPath(profile: ControlProfile = activeControlProfile()): string {
+  return path.join(checkoutRootFor(profile), sourceConfigNameFor(profile));
 }
 
 export function jobsDir(): string {
   return path.join(stateDir(), "jobs");
 }
 
+/** Provider keys entered through this UI; shared by all profiles and never returned to the browser. */
 export function profileEnvPath(): string {
   return path.join(stateDir(), ".env");
 }
 
-/** Interpreter that can import the TESIS package. */
-export function tesisPython(): string {
-  const configured = process.env.TESIS_PYTHON?.trim();
-  if (configured) return configured;
-  return path.join(tesisRoot(), ".venv", "bin", "python");
+/** Interpreter that can import the selected checkout's TESIS package. */
+export function tesisPython(profile: ControlProfile = activeControlProfile()): string {
+  return pythonOverrideFor(profile) ?? path.join(checkoutRootFor(profile), ".venv", "bin", "python");
 }
 
 /** Hard ceiling for short bridge calls such as schema and validation. */

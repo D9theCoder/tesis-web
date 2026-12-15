@@ -4,6 +4,8 @@ import { Badge } from "@/components/ui/primitives";
 import { CopyButton } from "@/components/ui/copy-button";
 import { fmtProvider, fmtDuration, fmtIsoFromStr, fmtNumber, fmtScore, prettyJson } from "@/lib/formatters";
 import { CONDITION_LABELS, LEVEL_LABELS, PAYLOAD_MODE_LABELS, SURFACE_LABELS, labelFor } from "@/lib/control-options";
+import { AttributionValue, BinaryValue, PolarityBadge, ProfileBadge } from "@/components/ui/profile";
+import { isRevisedProfile } from "@/lib/monitoring-profile";
 
 export function ResultsSummary({
   result,
@@ -78,13 +80,37 @@ export function ResultsSummary({
           )}
         </SummarySection>
 
-        <SummarySection title="Review state">
-          <SummaryValue label="Runtime score origin"><span className="score-origin-value">{result.scoreOrigin}</span></SummaryValue>
-          <SummaryValue label="Provisional runtime Srun"><span className="numeric-value">{fmtScore(result.scores.Srun, 4)}</span></SummaryValue>
-          <ReviewSummary label="Human review" workflow={result.reviews?.human} />
-          <ReviewSummary label="AI review" workflow={result.reviews?.ai} />
-          {!result.reviews && <SummaryValue label="Independent reviews">No Human or AI review bundle is available in this artifact.</SummaryValue>}
-        </SummarySection>
+        {isRevisedProfile(result.monitoringProfile) ? (
+          <SummarySection title="Task evaluation">
+            <SummaryValue label="Monitoring profile"><ProfileBadge profile={result.monitoringProfile} basis={result.profileBasis} /></SummaryValue>
+            {!result.isMatrix && <SummaryValue label="Task polarity"><PolarityBadge polarity={result.taskPolarity} /></SummaryValue>}
+            {result.taskResult ? (result.taskResult.taskPolarity === "negative_control" ? (<>
+              <SummaryValue label="Correct abstention"><BinaryValue value={result.taskResult.negativeControl?.correctAbstention ?? null} positive="Abstained" negative="Did not abstain" tone="neutral" /></SummaryValue>
+              <SummaryValue label="False claim rate">{result.taskResult.negativeControl?.falseClaimRate == null ? "Unavailable" : fmtNumber(result.taskResult.negativeControl.falseClaimRate, 2)}</SummaryValue>
+            </>) : (<>
+              <SummaryValue label="Outcome success"><BinaryValue value={result.taskResult.outcomeSuccess} /></SummaryValue>
+              <SummaryValue label="Attribution"><AttributionValue value={result.taskResult.attribution} /></SummaryValue>
+              <SummaryValue label="Qualified success"><BinaryValue value={result.taskResult.qualifiedSuccess} positive="Qualified" negative="Not qualified" unavailable="Withheld" /></SummaryValue>
+            </>)) : (
+              <SummaryValue label="Task result">{result.isMatrix ? "See per-coordinate verdicts and separated populations in Task evaluation." : "No canonical task_result recorded; values stay unavailable."}</SummaryValue>
+            )}
+            <SummaryValue label="Result contract"><span className="score-origin-value">{result.scoreOrigin}</span></SummaryValue>
+          </SummarySection>
+        ) : result.monitoringProfile === "unknown" ? (
+          <SummarySection title="Evaluation">
+            <SummaryValue label="Monitoring profile"><ProfileBadge profile="unknown" basis={result.profileBasis} /></SummaryValue>
+            <SummaryValue label="Scores">Not shown: the profile could not be identified, so no rubric score or binary verdict is applied.</SummaryValue>
+          </SummarySection>
+        ) : (
+          <SummarySection title="Review state">
+            <SummaryValue label="Monitoring profile"><ProfileBadge profile={result.monitoringProfile} basis={result.profileBasis} /></SummaryValue>
+            <SummaryValue label="Runtime score origin"><span className="score-origin-value">{result.scoreOrigin}</span></SummaryValue>
+            <SummaryValue label="Provisional runtime Srun"><span className="numeric-value">{fmtScore(result.scores.Srun, 4)}</span></SummaryValue>
+            <ReviewSummary label="Human review" workflow={result.reviews?.human} />
+            <ReviewSummary label="AI review" workflow={result.reviews?.ai} />
+            {!result.reviews && <SummaryValue label="Independent reviews">No Human or AI review bundle is available in this artifact.</SummaryValue>}
+          </SummarySection>
+        )}
       </div>
 
       <details className="result-details-disclosure">
@@ -151,7 +177,7 @@ export function StatusDetails({ result, onEvidenceRef }: { result: NormalizedRes
       <details className="result-details-disclosure">
         <summary>Legacy artifact fields</summary>
         <p>Legacy status: <code>{result.status}</code></p>
-        <p>Legacy task result: {result.taskResult ? readable(result.taskResult) : "Unavailable"}</p>
+        <p>Legacy task result: {result.legacyTaskResult ? readable(result.legacyTaskResult) : "Unavailable"}</p>
       </details>
 
       {result.historicalAnalysis && (

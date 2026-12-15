@@ -2,7 +2,7 @@
   "name": "tesis-web",
   "version": "0.1.0",
   "private": true,
-  "description": "Runtime control plane and evidence console for the TESIS penetration-testing framework.",
+  "description": "Observer and control console for TESIS, an academic benchmark harness that evaluates LLM agents against locally sandboxed, intentionally vulnerable fixtures.",
   "scripts": {
     "dev": "next dev --hostname 0.0.0.0",
     "build": "next build --webpack",

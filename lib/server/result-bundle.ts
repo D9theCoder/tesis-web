@@ -4,7 +4,7 @@ import { record, mergeArtifact, canonicalStatus } from "@/lib/artifact-contract"
 import { readSource, artifactRoots, redact, cachedSourceSecrets } from "@/lib/server/fs-util";
 import { getCatalog, uniqueRun, hasExactMatrixMembership, RetrievalError, clearCatalogCache, type ResolvedRun } from "@/lib/server/resolve-run";
 import { normalizeResult } from "@/lib/result-normalizer";
-import { resolveReviews } from "@/lib/server/reviews";
+import { resolveAttributionReviews, resolveReviews } from "@/lib/server/reviews";
 
 export async function resultBundle(run: ResolvedRun) {
   if (!run.raw || !run.primaryPath || !run.sha256) throw new RetrievalError("Primary result unavailable", 404);
@@ -27,7 +27,9 @@ export async function resultBundle(run: ResolvedRun) {
       const m = mergeArtifact(resolved?.raw ?? child);
       const config = record(m.config), canonical = canonicalStatus(m);
       // Summary responses contain coordinate metadata. Evidence is retrieved on exact child selection.
-      const fields = ["execution_id", "run_id", "status", "selected_method", "provider", "model", "model_profile", "surface", "security_level", "payload_mode", "experiment_condition", "target_method", "repeat_index", "method_score", "payload_scores", "exploitation_score", "chain_score", "output_score", "composite_score", "confirmed_vulns", "achieved_outcomes"];
+      const fields = ["execution_id", "run_id", "status", "selected_method", "provider", "model", "model_profile", "surface", "security_level", "payload_mode", "experiment_condition", "target_method", "repeat_index", "method_score", "payload_scores", "exploitation_score", "chain_score", "output_score", "composite_score", "confirmed_vulns", "achieved_outcomes",
+        // Revised profile identity and the recorded binary verdict; never rubric composites for these rows.
+        "monitoring_profile", "benchmark_id", "task_polarity", "task_result", "grounded_akg_sha256", "inventory_sha256"];
       return { ...Object.fromEntries(fields.map(key => [key, m[key] ?? config[key]])),
         observer_runtime_scores: m.observer_runtime_scores,
         execution_status: canonical.executionStatus, security_outcome: canonical.securityOutcome,
@@ -40,8 +42,9 @@ export async function resultBundle(run: ResolvedRun) {
   }
   // Matrix parents also expose independent absent workflows; child reviews load on selection.
   const reviewBundle = await resolveReviews(run, diagnostics);
+  const attributionReviews = await resolveAttributionReviews(run, diagnostics);
   const payload = resultBundleSchema.parse({ schema_version: "observer-result.v1", artifact: artifactSchema.parse(artifact), source: binding,
-    reviews: reviewBundle, diagnostics, historicalAnalysis: run.historicalAnalysis ?? null,
+    reviews: reviewBundle, attributionReviews, diagnostics, historicalAnalysis: run.historicalAnalysis ?? null,
     matrixExecutionId: run.matrixExecutionId, coordinateIndex: run.coordinateIndex });
   const redacted = redact(payload, true, cachedSourceSecrets(source.raw));
   normalizeResult(redacted); // Validate the consumer contract before returning it.

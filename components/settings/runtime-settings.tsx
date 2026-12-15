@@ -32,6 +32,7 @@ import { effectiveCodexProfiles, stageCodexModels } from "@/lib/control-codex";
 import { EXTRA_FIELDS, extraFieldBaseline } from "@/lib/control-fields";
 import { PROTOCOL_LABELS, SCORING_MODE_LABELS, controlOptionLabels, labelFor } from "@/lib/control-options";
 import { useReadResource } from "@/lib/use-read-resource";
+import { ProfileSwitcher } from "@/components/control/profile-switcher";
 import styles from "./runtime-settings.module.css";
 
 /**
@@ -136,6 +137,18 @@ export function RuntimeSettings({ initialSchema }: { initialSchema?: ControlSche
   const [providerRemovals, setProviderRemovals] = useState<Record<string, RemovalSnapshot>>({});
   const [referenceReview, setReferenceReview] = useState<{ key: string; references?: { path: string; profile: string }[]; error?: string } | null>(null);
   const [referenceRetry, setReferenceRetry] = useState(0);
+  // A profile switch changes checkout and template; drop any draft state bound to the previous one.
+  const activeProfile = schema?.profile?.active ?? null;
+  const [draftProfile, setDraftProfile] = useState(activeProfile);
+  if (draftProfile !== activeProfile) {
+    setDraftProfile(activeProfile);
+    setOverrides({});
+    setProviderKeys({});
+    setYamlText(null);
+    setValidation(null);
+    setStatus(null);
+    setProviderRemovals({});
+  }
 
   const [draft, setDraft] = useState<ProviderDraft | null>(null);
   const [catalog, setCatalog] = useState<DiscoveredModel[]>([]);
@@ -775,6 +788,9 @@ export function RuntimeSettings({ initialSchema }: { initialSchema?: ControlSche
           {dirty ? <Badge variant="amber">unsaved changes</Badge> : null}
         </div>
       </header>
+
+      <ProfileSwitcher state={schema?.profile} controlEnabled={controlEnabled} runActive={false}
+        blockedReason={dirty ? "Save or discard unsaved changes before switching profiles." : null} onChanged={schemaResource.refresh} />
 
       {schemaResource.error ? (
         <p className="notice notice-error" role="alert">

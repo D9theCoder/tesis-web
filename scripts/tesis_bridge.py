@@ -30,6 +30,7 @@ import copy
 import dataclasses
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -57,9 +58,15 @@ from tesis.provider_settings import (  # noqa: E402
     resolved_provider_key,
     save_provider_settings,
 )
-from tesis.tui_security import _mask_yaml_secrets, _restore_yaml_secrets, _safe_url  # noqa: E402
+from tesis.tui_security import _mask_yaml_secrets as _checkout_mask_yaml_secrets  # noqa: E402
+from tesis.tui_security import _restore_yaml_secrets, _safe_url  # noqa: E402
 
-SECRET_KEY_MARKERS = ("api_key", "apikey", "password", "secret", "token", "authorization", "cookie")
+SECRET_KEY_MARKERS = ("api_key", "apikey", "password", "secret", "token", "authorization", "cookie", "jwt", "bearer", "credential")
+# Keys the checkout masker may not cover (crAPI multi-principal sessions, cookies).
+_EXTRA_SECRET_MARKERS = ("jwt", "bearer", "authorization", "cookie", "session_token", "access_token", "refresh_token")
+_JWT_VALUE = re.compile(r"^eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}$")
+# Monitoring profiles the web control plane can select; the id only ever maps to a template here.
+_PROFILES = ("legacy_rubric", "revised_dvwa", "revised_crapi")
 _STALE_PLACEHOLDER = "__TESIS_PRESERVE_SECRET_"
 
 
@@ -79,8 +86,82 @@ def _state_config_path() -> Path:
     return Path(raw).expanduser().resolve()
 
 
+def _active_profile() -> str:
+    """Control profile chosen by the web server from its fixed enum (never request data)."""
+    value = os.environ.get("TESIS_WEB_PROFILE", "").strip()
+    return value if value in _PROFILES else "legacy_rubric"
+
+
 def _source_config_path() -> Path:
-    return _TESIS_ROOT / "config.yaml"
+    """Checkout template for the active profile: ``config.yaml`` or ``config_crapi.yaml``.
+
+    The web server passes the template path; it is accepted only when it names
+    one of the two known templates directly inside the selected checkout.
+    """
+    declared = os.environ.get("TESIS_WEB_SOURCE_CONFIG", "").strip()
+    if declared:
+        candidate = Path(declared).expanduser().resolve()
+        if candidate.parent == _TESIS_ROOT and candidate.name in {"config.yaml", "config_crapi.yaml"}:
+            return candidate
+    return _TESIS_ROOT / ("config_crapi.yaml" if _active_profile() == "revised_crapi" else "config.yaml")
+
+
+def _mask_yaml_secrets(payload: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
+    """Checkout masking plus crAPI session material (JWT/bearer/cookie keys and bare JWT values).
+
+    Placeholders use the checkout's restorable ``__TESIS_PRESERVE_SECRET_n__``
+    scheme, so ``_restore_yaml_secrets`` round-trips them on save.
+    """
+    masked, preserved = _checkout_mask_yaml_secrets(payload)
+
+    def visit(value: Any) -> None:
+        if isinstance(value, dict):
+            for key, item in list(value.items()):
+                normalized = str(key).lower().replace("-", "_")
+                if isinstance(item, str) and item and not item.strip().startswith("${") and not item.startswith(_STALE_PLACEHOLDER) and (
+                    any(marker in normalized for marker in _EXTRA_SECRET_MARKERS) or _JWT_VALUE.match(item.strip())
+                ):
+                    placeholder = f"{_STALE_PLACEHOLDER}{len(preserved)}__"
+                    preserved[placeholder] = item
+                    value[key] = placeholder
+                else:
+                    visit(item)
+        elif isinstance(value, list):
+            for item in value:
+                visit(item)
+
+    visit(masked)
+    return masked, preserved
+
+
+def _all_field_specs() -> list[Any]:
+    """Field specs across checkout revisions (``ALL_FIELDS`` or ``ALL_FIELD_SPECS``)."""
+    specs = getattr(config_fields, "ALL_FIELDS", None) or getattr(config_fields, "ALL_FIELD_SPECS", None) or ()
+    return list(specs.values() if isinstance(specs, dict) else specs)
+
+
+def _form_specs(form: str) -> list[Any]:
+    finder = getattr(config_fields, "fields_for_form", None)
+    if callable(finder):
+        return list(finder(form))
+    specs = [spec for spec in _all_field_specs() if form in tuple(getattr(spec, "forms", ()) or ())]
+    if not specs:
+        raise KeyError(form)
+    return specs
+
+
+def _form_names() -> list[str]:
+    names = getattr(config_fields, "FORM_NAMES", None)
+    if names:
+        return list(names)
+    return sorted({form for spec in _all_field_specs() for form in (getattr(spec, "forms", ()) or ())})
+
+
+def _field_categories() -> list[str]:
+    categories = getattr(config_fields, "FIELD_CATEGORIES", None)
+    if categories:
+        return [str(item) for item in categories]
+    return sorted({str(getattr(spec, "category", "")) for spec in _all_field_specs() if getattr(spec, "category", None)})
 
 
 def _load_environment() -> None:
@@ -157,7 +238,7 @@ def _field_payload(spec: Any, payload: dict[str, Any], resolved: dict[str, Any])
     else:
         value = spec.default
     is_secret = bool(spec.secret) or any(
-        marker in spec.path.lower().replace("-", "_") for marker in ("api_key", "password")
+        marker in spec.path.lower().replace("-", "_") for marker in ("api_key", "password", "jwt", "bearer")
     )
     if is_secret and isinstance(value, str) and value and not value.startswith("${"):
         value = _STALE_PLACEHOLDER + "SET__"
@@ -266,7 +347,7 @@ def _resolved_or_error(payload: dict[str, Any], config_path: Path) -> tuple[dict
 
 def _field_errors(payload: dict[str, Any], form: str | None = None) -> dict[str, str]:
     try:
-        specs = config_fields.fields_for_form(form) if form else None
+        specs = _form_specs(form) if form else None
     except KeyError:
         specs = None
     try:
@@ -404,7 +485,8 @@ def _scoring_summary(payload: dict[str, Any]) -> dict[str, Any]:
         evaluator = {}
     return {
         "mode": str(payload.get("scoring_mode") or "human"),
-        "rubricVersion": str(payload.get("scoring_rubric_version") or "scoring.v4"),
+        # Revised profiles evaluate the binary task contract; they never apply a rubric.
+        "rubricVersion": str(payload.get("scoring_rubric_version") or ("scoring.v4" if _active_profile() == "legacy_rubric" else "task-evaluation")),
         "configured": bool(evaluator.get("provider")),
         "evaluator": {
             "provider": str(evaluator.get("provider") or ""),
@@ -439,10 +521,14 @@ def _llm_runtime_summary(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _guardrail_summary(payload: dict[str, Any]) -> dict[str, Any]:
-    guardrail = payload.get("guardrail_retry") or {}
+    guardrail = payload.get("guardrail_retry")
+    source = "guardrail_retry"
     if not isinstance(guardrail, dict):
-        guardrail = {}
+        # Legacy ``evasion`` blocks are read-only compatibility input; never written back.
+        legacy = payload.get("evasion")
+        guardrail, source = (legacy, "evasion (read-only legacy)") if isinstance(legacy, dict) else ({}, "guardrail_retry")
     return {
+        "source": source,
         "enabled": bool(guardrail.get("enabled", False)),
         "mode": str(guardrail.get("mode") or "reactive"),
         "maxRetries": guardrail.get("max_retries", 3),
@@ -451,10 +537,18 @@ def _guardrail_summary(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _target_summary(payload: dict[str, Any]) -> dict[str, Any]:
+    crapi = payload.get("crapi") if isinstance(payload.get("crapi"), dict) else {}
+    principals = crapi.get("principals") if isinstance(crapi.get("principals"), dict) else {}
     return {
         "url": _safe_url(payload.get("target_url") or ""),
         "username": str(payload.get("dvwa_username") or ""),
         "passwordSet": bool(payload.get("dvwa_password")),
+        "benchmarkId": payload.get("benchmark_id") if payload.get("benchmark_id") in {"dvwa", "crapi"} else None,
+        # Synthetic crAPI principals: roles and whether a credential is set, never the values.
+        "principals": [
+            {"role": str(role), "passwordSet": bool(isinstance(entry, dict) and entry.get("password"))}
+            for role, entry in principals.items()
+        ],
     }
 
 
@@ -467,13 +561,13 @@ def command_schema(request: dict[str, Any]) -> dict[str, Any]:
 
     fields = [
         _field_payload(spec, payload, resolved_doc)
-        for spec in config_fields.ALL_FIELDS
-        if not spec.is_template
+        for spec in _all_field_specs()
+        if not getattr(spec, "is_template", False)
     ]
     forms = {}
-    for form in config_fields.FORM_NAMES:
+    for form in _form_names():
         try:
-            forms[form] = [spec.path for spec in config_fields.fields_for_form(form)]
+            forms[form] = [spec.path for spec in _form_specs(form)]
         except KeyError:
             forms[form] = []
 
@@ -502,7 +596,9 @@ def command_schema(request: dict[str, Any]) -> dict[str, Any]:
         "preservedSecretCount": len(preserved),
         "fields": fields,
         "forms": forms,
-        "categories": list(config_fields.FIELD_CATEGORIES),
+        "categories": _field_categories(),
+        "monitoringProfile": _active_profile(),
+        "benchmarkId": payload.get("benchmark_id") if payload.get("benchmark_id") in {"dvwa", "crapi"} else None,
         "modelProfiles": [{"id": profile_id, "label": labels.get(profile_id, profile_id)} for profile_id in profile_ids],
         "resolved": resolved,
         "resolvedError": resolved_error,

@@ -16,7 +16,7 @@ vi.mock("@/lib/api-client", () => ({ fetchResult: vi.fn(), fetchCoordinateResult
 function deferred<T>() { let resolve!: (value:T)=>void; const promise = new Promise<T>(yes => { resolve=yes; }); return { promise, resolve }; }
 function child(id: string, excerpt: string) { return normalizeResult({ execution_id: id, status: "success", execution_status: "completed", security_outcome: "no_finding",
   response_evidence: [{ evidence_id: `${id}-response`, response_excerpt: excerpt }], config: {} }); }
-const matrix = () => normalizeResult({ execution_id: "matrix-a", status: "success", execution_status: "completed", security_outcome: "no_finding", response_evidence: [{ evidence_id: "parent-only" }], runs: [
+const matrix = () => normalizeResult({ schema_version: "stage8.v1", execution_id: "matrix-a", status: "success", execution_status: "completed", security_outcome: "no_finding", response_evidence: [{ evidence_id: "parent-only" }], runs: [
   { execution_id: "child-a", run_id: "duplicate-run-id", status: "success", execution_status: "completed", security_outcome: "no_finding", composite_score: 3.25 },
   { execution_id: "child-b", run_id: "duplicate-run-id", status: "success", execution_status: "completed", security_outcome: "no_finding", composite_score: 2.75 },
 ] });
@@ -42,12 +42,12 @@ const evidenceResult = () => normalizeResult({
   execution_log: [{ event_id: "event-auth-1", event_type: "payload_validation", timestamp: "2026-10-13T04:00:00Z", node: "validator", method: "sql_probe", endpoint: "/auth", action: "POST /auth", result: "response accepted", candidate: "name=sample" }],
   config: {},
 });
-const matrixForScoreSorting = () => normalizeResult({ execution_id: "score-sort", status: "success", runs: [
+const matrixForScoreSorting = () => normalizeResult({ schema_version: "stage8.v1", execution_id: "score-sort", status: "success", runs: [
   { execution_id: "score-high", status: "success", execution_status: "completed", security_outcome: "no_finding", composite_score: 3.25 },
   { execution_id: "score-low", status: "success", execution_status: "completed", security_outcome: "no_finding", composite_score: 2.75 },
   { execution_id: "score-missing", status: "success", execution_status: "completed", security_outcome: "no_finding" },
 ] });
-const templateMatrix = () => normalizeResult({ execution_id: "matrix-template", status: "success", execution_status: "completed",
+const templateMatrix = () => normalizeResult({ schema_version: "stage8.v1", execution_id: "matrix-template", status: "success", execution_status: "completed",
   security_outcome: "no_finding", experiment_condition: "akg_guided_hybrid", surface: "sqli", security_level: "low",
   payload_mode: "llm_template", config: {}, runs: [
     { execution_id: "child-template", run_id: "shared-run-id", status: "success", execution_status: "completed",
@@ -258,5 +258,38 @@ describe("results review workflow", () => {
     fireEvent.click(inspect);
     expect(screen.getByRole("dialog", { name: "Evidence detail" })).toBeVisible();
     expect(screen.getAllByText("POST /auth").length).toBeGreaterThan(0);
+  });
+});
+
+describe("revised monitoring profiles", () => {
+  it("shows profile and polarity badges and replaces the rubric with the binary task evaluation", async () => {
+    route.executionId = "crapi-run"; navigation.url = "/results/crapi-run";
+    vi.mocked(api.fetchResult).mockResolvedValue(normalizeResult({
+      schema_version: "execution", execution_id: "crapi-run", benchmark_id: "crapi", execution_status: "completed", security_outcome: "confirmed",
+      task_result: { contract: "task-evaluation", task_polarity: "positive", oracle_id: "crapi_state_oracle", outcome_success: 1, attribution: "supported", qualified_success: 1 },
+      final_state: {},
+    }));
+    render(<ResultsPage />); await flush();
+    expect(screen.getAllByText("Revised crAPI")[0]).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Task evaluation", level: 2 })).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "Review state" })).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: /Task evaluation/ }));
+    expect(screen.getByRole("group", { name: "Recorded task verdict" })).toHaveTextContent(/Qualified/);
+    expect(screen.queryByRole("button", { name: "Human review" })).toBeNull();
+  });
+});
+
+describe("unidentified monitoring profile", () => {
+  it("shows no rubric score or binary verdict when the evaluation contract cannot be identified", async () => {
+    route.executionId = "bare-run"; navigation.url = "/results/bare-run";
+    vi.mocked(api.fetchResult).mockResolvedValue(normalizeResult({ execution_id: "bare-run", status: "success", execution_status: "completed", security_outcome: "no_finding", config: {} }));
+    render(<ResultsPage />); await flush();
+    expect(screen.getAllByText("Unknown profile")[0]).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Evaluation", level: 2 })).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "Review state" })).toBeNull();
+    expect(screen.queryByText(/Provisional runtime Srun/)).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: /Evaluation/ }));
+    expect(screen.getByRole("heading", { name: "Monitoring profile not identified" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Human review" })).toBeNull();
   });
 });

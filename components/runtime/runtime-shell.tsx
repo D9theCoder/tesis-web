@@ -371,7 +371,21 @@ export function RuntimeShell() {
     setHasArtifact(false);
     setGeneration((value) => value + 1);
   };
-  const state = mock?.state ?? liveState;
+  const reduced = mock?.state ?? liveState;
+  // Events may not repeat artifact-level identity (e.g. older crAPI journals without benchmark_id/task_polarity).
+  // Use the discovered run summary to fill missing identity fields and refine profile when journal events lacked benchmark_id.
+  const canRefineProfile = !mock && activeRun && activeRun.monitoringProfile && activeRun.monitoringProfile !== "unknown"
+    && (reduced.monitoringProfile === "unknown" || (!reduced.benchmarkId && Boolean(activeRun.benchmarkId)));
+  const state = !mock && activeRun
+    ? {
+        ...reduced,
+        monitoringProfile: canRefineProfile ? activeRun.monitoringProfile! : reduced.monitoringProfile,
+        taskPolarity: reduced.taskPolarity ?? activeRun.taskPolarity ?? null,
+        benchmarkId: reduced.benchmarkId ?? activeRun.benchmarkId ?? null,
+        groundedAkgSha256: reduced.groundedAkgSha256 ?? activeRun.groundedAkgSha256 ?? null,
+        inventorySha256: reduced.inventorySha256 ?? activeRun.inventorySha256 ?? null,
+      }
+    : reduced;
   const activeId = mock?.simulation?.executionId ?? activeRun?.executionId;
   return (
     <div className="runtime-shell">
@@ -444,6 +458,7 @@ export function RuntimeShell() {
               confirmedVulns={state.confirmedVulns}
               achievedOutcomes={state.achievedOutcomes}
               viableMethods={state.viableMethods}
+              beliefStates={state.beliefStates}
               onLayoutReady={mock?.simulation ? layoutReady : undefined}
             />
           </>

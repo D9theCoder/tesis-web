@@ -6,10 +6,10 @@ import { ensureProfile } from "@/lib/server/control/config-store";
 import { ControlError } from "@/lib/server/control/errors";
 import { tesisProcessEnv } from "@/lib/server/control/env";
 import { assertControlAllowed } from "@/lib/server/control/guard";
-import { bridgeScriptPath, profileConfigPath, tesisPython } from "@/lib/server/control/paths";
+import { bridgeScriptPath, controlRoot, profileConfigPath, tesisPython } from "@/lib/server/control/paths";
 import { readJsonBody } from "@/lib/server/control/request";
 import { controlResponse } from "@/lib/server/control/response";
-import { isSecretKey, tesisRoot } from "@/lib/server/fs-util";
+import { isSecretKey } from "@/lib/server/fs-util";
 import { retrieveChatContext } from "@/lib/server/chat/retrieval";
 import { attachedRunChunks, runAttachmentSchema } from "@/lib/server/chat/runs";
 
@@ -40,7 +40,7 @@ export async function POST(req: Request) {
     if (body.action === "models") {
       return Response.json(await runBridge("chat-models"), { headers: { "Cache-Control": "no-store" } });
     }
-    const env = await tesisProcessEnv({ TESIS_ROOT: tesisRoot(), TESIS_WEB_CONFIG_PATH: profileConfigPath() });
+    const env = await tesisProcessEnv({ TESIS_ROOT: controlRoot(), TESIS_WEB_CONFIG_PATH: profileConfigPath() });
     const knownSecrets = Object.entries(env).filter(([key, value]) => isSecretKey(key) && typeof value === "string" && value.length >= 4).map(([, value]) => value!);
     const query = body.messages.filter((message) => message.role === "user").slice(-2).reverse().map((message) => message.content.slice(0, 4000)).join("\n");
     const extra = body.artifact ? await attachedRunChunks(body.artifact, knownSecrets) : [];
@@ -61,7 +61,7 @@ export async function POST(req: Request) {
             const { excerpts, mode } = await retrieveChatContext(query, { knownSecrets, extra, signal: req.signal });
             if (closed || req.signal.aborted) { end(); return; }
             controller.enqueue(encoder.encode(`${JSON.stringify({ type: "sources", mode, sources: excerpts.map(({ id, source, line }) => ({ id, source, line })) })}\n`));
-            child = spawn(tesisPython(), [bridgeScriptPath(), "chat"], { cwd: tesisRoot(), env, stdio: ["pipe", "pipe", "pipe"] });
+            child = spawn(tesisPython(), [bridgeScriptPath(), "chat"], { cwd: controlRoot(), env, stdio: ["pipe", "pipe", "pipe"] });
             timer = setTimeout(stop, 180_000);
             child.stdout?.on("data", (chunk: Buffer) => {
               bytes += chunk.length;

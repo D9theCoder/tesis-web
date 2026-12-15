@@ -3,7 +3,8 @@ import path from "node:path";
 import { promises as fs } from "node:fs";
 import { artifactSchema, runDescriptorSchema, type RunSummary, type HistoricalAnalysis } from "@/lib/schemas";
 import { canonicalStatus, mergeArtifact, record, text, finite } from "@/lib/artifact-contract";
-import { artifactRoots, realInside, readSource, containedPath, type Root } from "@/lib/server/fs-util";
+import { artifactRoots, realInside, readSource, containedPath, legacyRoot, rootCheckoutFamily, type Root } from "@/lib/server/fs-util";
+import { classifyMonitoringProfile, isRevisedProfile, parseTaskEvaluation, recordedBenchmarkId, recordedDigests, recordedTaskPolarity } from "@/lib/monitoring-profile";
 import { normalizeRunStatus } from "@/lib/formatters";
 
 export interface ResolvedRun {
@@ -116,7 +117,8 @@ async function buildCatalog(roots: Root[]): Promise<Catalog> {
     try {
       const source = await readSource(file.path, roots), raw = record(source.raw);
       if (raw.artifact_type === "experiment_manifest" || raw.schema_version === "artifact-manifest.v1") { manifests.push({ raw, path: file.path, root: file.root }); continue; }
-      if (raw.schema_version === "runtime-descriptor.v1" || path.basename(file.path) === "runtime.json") {
+      // Canonical unversioned and historical pre-cutover descriptor labels are both read-only inputs.
+      if (raw.schema_version === "runtime-descriptor" || raw.schema_version === "runtime-descriptor.v1" || path.basename(file.path) === "runtime.json") {
         const parsed = runDescriptorSchema.safeParse(raw);
         if (parsed.success) descriptors.push({ raw: parsed.data, path: file.path, root: file.root });
         else catalog.diagnostics.push(`descriptor_schema_invalid:${file.root.id}/${path.relative(file.root.path, file.path)}`);
@@ -125,6 +127,7 @@ async function buildCatalog(roots: Root[]): Promise<Catalog> {
       if (Array.isArray(raw.rows) && raw.artifact_type !== "matrix_aggregate") { audits.push({ raw, path: file.path, sha256: source.sha256 }); continue; }
       // Explicit current and legacy primary discriminators. Sidecars never become runs.
       const recognized = raw.schema_version === "tui.v1" || raw.schema_version === "stage8.v1" || raw.artifact_type === "matrix_aggregate" ||
+        ((raw.schema_version === "execution" || raw.schema_version === "matrix-execution") && typeof raw.execution_id === "string") ||
         (!raw.artifact_type && typeof raw.execution_id === "string" && (raw.final_state !== undefined || raw.execution_log !== undefined || (raw.config !== undefined && raw.status !== undefined)));
       if (!recognized) continue;
       const parsed = cachedArtifact(raw);
@@ -245,7 +248,7 @@ async function buildCatalog(roots: Root[]): Promise<Catalog> {
       for (const row of view.runs.map(record)) {
         const ref = text(row.path ?? row.source_path);
         if (!ref || typeof row.source_sha256 !== "string") continue;
-        const candidates = path.isAbsolute(ref) ? [ref] : [path.resolve(process.env.TESIS_ROOT || "/home/kevin/coding/tesis", ref), path.resolve(path.dirname(filename), ref)];
+        const candidates = path.isAbsolute(ref) ? [ref] : [path.resolve(legacyRoot(), ref), path.resolve(path.dirname(filename), ref)];
         let safe: Awaited<ReturnType<typeof containedPath>> = null;
         for (const candidate of candidates) { safe = await containedPath(candidate, roots); if (safe) break; }
         if (!safe) { catalog.diagnostics.push("compatibility_source_unavailable"); continue; }
@@ -307,5 +310,16 @@ export function summariseRun(run: ResolvedRun): RunSummary {
     startedAt: text(timing.started_at ?? m.started_at ?? m.generated_at ?? m.created_at), endedAt: text(timing.ended_at ?? m.ended_at),
     repeatIndex: finite(m.repeat_index), coordinateIndex: run.coordinateIndex, matrixExecutionId: run.matrixExecutionId,
     isMatrixAggregate: run.mode === "matrix", hasArtifact: !!run.raw, hasManifest: !!run.manifestPath, hasJournal: !!run.journalPath,
-    sourceHash: run.sha256 ?? null, diagnostics: run.diagnostics };
+    sourceHash: run.sha256 ?? null, diagnostics: run.diagnostics, ...profileSummary(run, m) };
+}
+/** Profile identity for discovery rows; revised rows expose their recorded binary verdicts only. */
+export function profileSummary(run: ResolvedRun, merged?: Record<string, unknown>) {
+  const m = merged ?? { ...(run.descriptor ?? {}), ...run.metadata, ...(run.raw ? mergeArtifact(run.raw) : {}) };
+  const classification = classifyMonitoringProfile(m, rootCheckoutFamily(run.root));
+  const evaluation = isRevisedProfile(classification.profile) ? parseTaskEvaluation(m) : null;
+  const digests = recordedDigests(m);
+  return { monitoringProfile: classification.profile, profileBasis: classification.basis,
+    benchmarkId: recordedBenchmarkId(m), taskPolarity: recordedTaskPolarity(m),
+    groundedAkgSha256: digests.groundedAkgSha256, inventorySha256: digests.inventorySha256,
+    outcomeSuccess: evaluation?.outcomeSuccess ?? null, attribution: evaluation?.attribution ?? null, qualifiedSuccess: evaluation?.qualifiedSuccess ?? null };
 }

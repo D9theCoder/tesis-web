@@ -1,10 +1,13 @@
 import { boundProjectionPath } from "@/lib/server/projections";
 import path from "node:path";
-import { reviewReceiptSchema, reviewStatusSchema, reviewBundleSchema, type ReviewWorkflow, type SourceBinding } from "@/lib/schemas";
+import { reviewReceiptSchema, reviewStatusSchema, reviewBundleSchema, attributionReviewSchema, type AttributionReview, type ReviewWorkflow, type SourceBinding } from "@/lib/schemas";
 import { record, text, mergeArtifact } from "@/lib/artifact-contract";
-import { containedPath, readSource, reviewRoots, artifactRoots, type Root } from "@/lib/server/fs-util";
+import { containedPath, readSource, reviewRoots, artifactRoots, legacyRoot, realInside, rootCheckoutFamily, type Root } from "@/lib/server/fs-util";
+import { classifyMonitoringProfile, isRevisedProfile } from "@/lib/monitoring-profile";
 import { scanJson, type ResolvedRun } from "@/lib/server/resolve-run";
 
+/** Canonical unversioned and historical pre-cutover rubric labels (legacy_rubric only). */
+const LEGACY_RUBRICS = new Set(["thesis-scoring", "scoring.v4"]);
 const WEIGHTS = { Smethod: .2, Spayload: .2, Sexploit: .3, Schain: .1, Soutput: .2 };
 export function missingWorkflow(status: ReviewWorkflow["status"] = "missing", reason: string | null = "No bound review available"): ReviewWorkflow {
   return { status, reason, componentPendingReasons: {}, components: null, SpayloadFinal: null, SrunFinal: null,
@@ -110,7 +113,7 @@ async function selectedLegacyStatuses(run: ResolvedRun, roots: Root[], diagnosti
           continue;
         }
         if (!reference) continue;
-        const candidates = [path.resolve(path.dirname(filename), reference), path.resolve(process.env.TESIS_ROOT || "/home/kevin/coding/tesis", reference)];
+        const candidates = [path.resolve(path.dirname(filename), reference), path.resolve(legacyRoot(), reference)];
         for (const candidate of candidates) {
           const safe = await containedPath(candidate, roots);
           if (safe) selected.add(safe.path);
@@ -120,7 +123,15 @@ async function selectedLegacyStatuses(run: ResolvedRun, roots: Root[], diagnosti
   }
   return selected;
 }
+export function runProfile(run: ResolvedRun) {
+  return classifyMonitoringProfile(mergeArtifact(run.raw ?? {}), rootCheckoutFamily(run.root)).profile;
+}
 export async function resolveReviews(run: ResolvedRun, diagnostics: string[]) {
+  if (isRevisedProfile(runProfile(run))) {
+    // Revised profiles never run rubric receipt validators; focused attribution review is separate.
+    const absent = missingWorkflow("unavailable", REVISED_RUBRIC_REASON);
+    return reviewBundleSchema.parse({ human: absent, ai: absent, history: [] });
+  }
   const { files, roots } = await discoverReviews(run, diagnostics);
   const selected = await selectedLegacyStatuses(run, roots, diagnostics, files);
   for (const mode of ["human", "ai"]) {
@@ -158,7 +169,7 @@ export async function resolveReviews(run: ResolvedRun, diagnostics: string[]) {
     for (const file of files.filter(f => f.raw.artifact_type === "thesis_review_status" && f.raw.source_sha256 === run.sha256)) {
       const parsed = reviewStatusSchema.safeParse(file.raw); if (!parsed.success) continue;
       const r = parsed.data, m = mergeArtifact(run.raw ?? {});
-      if (!r.workflows[mode] || r.rubric_version !== "scoring.v4" || r.method !== text(m.selected_method ?? m.target_method) ||
+      if (!r.workflows[mode] || !LEGACY_RUBRICS.has(r.rubric_version) || r.method !== text(m.selected_method ?? m.target_method) ||
         stable(r.config) !== stable(record(m.config))) continue;
       if (r.execution_id) {
         if (r.execution_id !== run.executionId || !r.source_path || !r.generated_at || !Number.isFinite(Date.parse(r.generated_at))) continue;
@@ -187,4 +198,46 @@ export async function resolveReviews(run: ResolvedRun, diagnostics: string[]) {
     } else if (historical.length) bundle[mode] = missingWorkflow("stale", "Saved receipts do not match the selected source/contract");
   }
   return reviewBundleSchema.parse(bundle);
+}
+
+export const REVISED_RUBRIC_REASON = "rubric_not_applicable:revised_task_evaluation";
+
+const ATTRIBUTION_VERDICTS = new Set(["supported", "rejected", "unresolved"]);
+/**
+ * Focused attribution reviews for revised runs (`task-assessment-receipt`).
+ *
+ * Read-only and bound by exact `execution_id` + original-byte `source_sha256`.
+ * A reviewer verdict is displayed beside the recorded task_result; it never
+ * changes `outcome_success`, invents proof, or rewrites the artifact.
+ */
+export async function resolveAttributionReviews(run: ResolvedRun, diagnostics: string[]): Promise<AttributionReview[]> {
+  if (!run.raw || !run.sha256 || !isRevisedProfile(runProfile(run))) return [];
+  const roots: Root[] = [...reviewRoots(), { id: `local_${run.root.id}`, path: path.join(run.dir, "reviews") }];
+  // Campaign layout: <campaign>/runs/<coordinate>/<execution>.json beside <campaign>/attribution-reviews/.
+  const campaign = await realInside(run.root.path, path.resolve(run.dir, "..", "..", "attribution-reviews"));
+  if (campaign) roots.push({ id: `campaign_${run.root.id}`, path: campaign });
+  const present: Root[] = [];
+  for (const root of roots) if (await containedPath(root.path, [root])) present.push(root);
+  const out: AttributionReview[] = [];
+  const seen = new Set<string>();
+  for (const entry of await scanJson(present, diagnostics)) {
+    if (seen.has(entry.path) || entry.path.endsWith(".telemetry.json") || !path.basename(entry.path).startsWith(run.executionId)) continue;
+    seen.add(entry.path);
+    try {
+      const source = await readSource(entry.path, present), raw = record(source.raw);
+      if (raw.contract !== "task-assessment-receipt" || !Array.isArray(raw.decisions)) continue;
+      for (const decision of raw.decisions.map(record)) {
+        if (decision.execution_id !== run.executionId) continue;
+        const verdict = text(decision.verdict);
+        const accepted = decision.source_sha256 === run.sha256 && !!verdict && ATTRIBUTION_VERDICTS.has(verdict);
+        out.push(attributionReviewSchema.parse({ path: `${entry.root.id}/${path.relative(entry.root.path, entry.path)}`, sha256: source.sha256,
+          accepted, reason: accepted ? null : decision.source_sha256 !== run.sha256 ? "review_source_hash_mismatch" : "review_verdict_invalid",
+          verdict: verdict && ATTRIBUTION_VERDICTS.has(verdict) ? verdict : null, reviewerId: text(decision.reviewer_id),
+          reviewVersion: text(decision.review_version), timestamp: text(decision.timestamp),
+          evidenceRefs: Array.isArray(decision.evidence_refs) ? decision.evidence_refs.filter((ref): ref is string => typeof ref === "string") : [],
+          rationale: text(decision.reason) }));
+      }
+    } catch { diagnostics.push(`attribution_review_unreadable:${entry.root.id}/${path.basename(entry.path)}`); }
+  }
+  return out.sort((a, b) => (b.timestamp ?? "").localeCompare(a.timestamp ?? "") || a.path.localeCompare(b.path));
 }

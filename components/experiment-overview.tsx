@@ -10,6 +10,9 @@ import { useReadResource } from "@/lib/use-read-resource";
 import { Button, Card, CardContent, CardHeader, CardTitle } from "@/components/ui/primitives";
 import { CopyButton } from "@/components/ui/copy-button";
 import { fmtProvider, fmtIsoFromStr } from "@/lib/formatters";
+import { PolarityBadge, ProfileBadge } from "@/components/ui/profile";
+import { PopulationPanel } from "@/components/results/task-evaluation";
+import { isMonitoringProfile, isRevisedProfile, type PopulationSummary } from "@/lib/monitoring-profile";
 import styles from "./experiment-overview.module.css";
 
 const MEMORY_KEY = "tesis.overview.scope.v1";
@@ -37,6 +40,7 @@ export function ExperimentOverviewPage() {
     {data && selected && <div aria-busy={resource.busy}>
       <section className="scope-context" aria-labelledby="scope-title">
         <div>
+          <div className={styles.scopeBadges}><ProfileBadge profile={data.monitoringProfile ?? selected.monitoringProfile} basis={selected.profileBasis} />{isRevisedProfile(data.monitoringProfile ?? selected.monitoringProfile) && !data.population && <PolarityBadge polarity={selected.taskPolarity} />}<MixedProfiles counts={data.profileCounts} /></div>
           <h2 id="scope-title">{experimentLabel(selected)}</h2>
           <p>{selected.mode === "matrix" ? "Matrix experiment" : selected.hasArtifact ? "Standalone evidence" : "Declared standalone execution"} · {[fmtProvider(selected.provider), selected.model].filter(Boolean).join(" / ") || "Provider / model unavailable"} · {selected.startedAt ? fmtIsoFromStr(selected.startedAt) : "Stored date unavailable"}</p>
           <div className="scope-meta-row">
@@ -63,7 +67,8 @@ export function ExperimentOverviewPage() {
           <div className="unattributed-count"><dt>Unknown / unattributed / excluded</dt><dd>{data.unknownOutcomes ?? "Unavailable"}</dd></div>
         </dl><p className="helper-copy">Unknown is not a fifth canonical outcome. Producer exclusions remain intact; failed or interrupted executions may retain confirmed findings.</p></CardContent></Card>
       </div>
-      <ReviewReadiness data={data} />
+      {data.population && <PopulationPanel population={data.population as PopulationSummary} title="Revised task results by polarity" />}
+      {isRevisedProfile(data.monitoringProfile) ? <p className="notice">Independent rubric review does not apply to revised task results. Attribution of verified outcomes is tracked per result; see the attention group below for unresolved attribution.</p> : <ReviewReadiness data={data} />}
       <section className="attention-section" aria-labelledby="attention-title"><div className="overview-section-heading"><div><h2 id="attention-title">Attention before interpretation</h2><p className="helper-copy">Affected executions are counted once per group; diagnostic messages are shown separately.</p></div></div>
         {!data.attention.length && <p className="notice">No attention groups were found in the scanned scope.{!data.reviews.complete ? " The review scan is incomplete; this is not complete readiness." : ""}</p>}
         {data.attention.map(group => <details key={group.id} className="attention-group">
@@ -112,4 +117,10 @@ function ReviewReadiness({ data }: { data: ExperimentOverview }) {
     const workflow = data.reviews[mode];
     return <div key={mode}><h3>{mode === "human" ? "Human" : "AI"} workflow</h3><p className="helper-copy">{workflow.eligible} declared eligible / {workflow.total} {data.unit} · {workflow.eligibilityUnknown} eligibility unknown · {workflow.scanned} scanned</p><dl className="readiness-counts" aria-label={`${mode === "human" ? "Human" : "AI"} review states`}>{Object.entries(workflow.states).map(([state,count]) => <div key={state} className={count === 0 ? styles.emptyReviewState : undefined}><dt>{state.replace(/_/g, " ")}</dt><dd>{count}</dd></div>)}</dl></div>;
   })}</div><p className="helper-copy readiness-note">Each workflow counts the same member scope independently, not additional executions. Missing means no accepted saved workflow evidence; not selected requires the source’s scoring-mode declaration.</p></section>;
+}
+
+function MixedProfiles({ counts }: { counts?: Record<string, number> }) {
+  const entries = Object.entries(counts ?? {}).filter(([, n]) => n > 0);
+  if (entries.length < 2) return null;
+  return <span className="helper-copy">Mixed members: {entries.map(([profile, n]) => `${n} ${isMonitoringProfile(profile) ? profile.replace(/_/g, " ") : "unknown"}`).join(" · ")} — summarized separately, never pooled</span>;
 }

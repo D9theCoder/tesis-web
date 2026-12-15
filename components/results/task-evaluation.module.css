@@ -1,0 +1,100 @@
+.panel {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  padding: 16px 18px 18px;
+  display: grid;
+  gap: 14px;
+}
+.panel[data-tone="control"] { border-style: dashed; border-color: var(--border-strong); }
+.panelHeader { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.panelTitle { font-size: 15px; font-weight: 650; color: var(--text); letter-spacing: -.01em; }
+.panelDescription { margin-top: 3px; font-size: 12.5px; color: var(--muted); max-width: 78ch; line-height: 1.5; }
+.panelAside { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.muted { color: var(--muted); font-size: 12px; }
+.num { font-variant-numeric: tabular-nums; }
+
+/* Verdict: outcome + attribution -> qualified success, read left to right. */
+.verdict {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1.15fr);
+  align-items: stretch;
+  gap: 10px;
+}
+.verdictCell {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-subtle);
+  min-width: 0;
+}
+.verdictCell[data-emphasis="true"] { background: var(--surface); border-color: var(--border-strong); box-shadow: inset 3px 0 0 var(--text); }
+.verdictLabel { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.verdictHint { font-size: 11.5px; color: var(--muted); line-height: 1.4; overflow-wrap: anywhere; }
+.verdictJoin { align-self: center; color: var(--muted); font-size: 16px; font-weight: 600; }
+@media (max-width: 760px) {
+  .verdict { grid-template-columns: 1fr; }
+  .verdictJoin { justify-self: center; transform: rotate(90deg); }
+}
+
+.truthTable { border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.truthTable > summary { cursor: pointer; padding: 9px 12px; font-size: 12.5px; font-weight: 600; color: var(--secondary); background: var(--surface-subtle); min-height: 36px; }
+.truthTable > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.truthTable table td, .truthTable table th { padding: 8px 12px; }
+.truthTable tr[data-active="true"] td { background: var(--accent-soft); color: var(--text); font-weight: 600; }
+.truthTable tr[data-active="true"] td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+.truthTable > .warning { margin: 10px 12px; }
+
+.warning {
+  display: flex; align-items: flex-start; gap: 7px;
+  font-size: 12.5px; line-height: 1.5; color: var(--warning);
+  padding: 8px 10px; border-radius: 5px; background: rgb(var(--warning-rgb) / .07);
+}
+.warning svg { flex-shrink: 0; margin-top: 2px; }
+.controlNotice { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; color: var(--secondary); padding: 10px 12px; border: 1px dashed var(--border-strong); border-radius: 6px; }
+.controlNotice svg { flex-shrink: 0; margin-top: 2px; }
+
+.disclosures { border-left: 3px solid var(--border-strong); padding: 4px 0 4px 12px; }
+.disclosures h3 { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--secondary); margin-bottom: 4px; }
+.disclosures ul { margin: 0; padding-left: 18px; list-style: disc; font-size: 12.5px; color: var(--secondary); line-height: 1.55; }
+
+.splitPair, .controlGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 640px) { .splitPair, .controlGrid { grid-template-columns: 1fr; } }
+.figure { display: grid; gap: 5px; align-content: start; padding: 12px 14px; border: 1px solid var(--border); border-radius: 6px; min-width: 0; }
+.figureValue { font-size: 18px; font-weight: 650; color: var(--text); font-variant-numeric: tabular-nums; }
+
+.factGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px 16px; margin: 0; }
+.factGrid dt { font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+.factGrid dd { margin: 2px 0 0; font-size: 13px; color: var(--text); overflow-wrap: anywhere; }
+.digests { display: flex; flex-wrap: wrap; gap: 6px; }
+
+.reviews h3 { font-size: 13px; font-weight: 600; color: var(--text); }
+.reviews ul { margin: 8px 0 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+.reviews li { border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; display: grid; gap: 5px; }
+.reviews li[data-accepted="false"] { border-style: dashed; }
+.reviewLine { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.rationale { font-size: 12.5px; color: var(--secondary); line-height: 1.5; }
+.sourcePath { font-family: var(--font-mono); font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+
+.compactTable td, .compactTable th { padding: 8px 12px; }
+.compactTable caption { caption-side: top; text-align: left; padding: 0 0 6px; font-size: 12px; font-weight: 600; color: var(--secondary); }
+.compactTable td[data-missing="true"] { color: var(--muted); font-style: italic; }
+.separateNote { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); padding-top: 4px; border-top: 1px dashed var(--border); }
+
+/* Populations: two columns that never merge into one rate. */
+.populations { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 860px) { .populations { grid-template-columns: 1fr; } }
+.population { border: 1px solid var(--border); border-radius: 6px; padding: 12px 14px; display: grid; gap: 10px; align-content: start; min-width: 0; }
+.population[data-tone="control"] { border-style: dashed; border-color: var(--border-strong); }
+.population h3 { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+.countGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px 14px; margin: 0; }
+.count dt { font-size: 11.5px; color: var(--muted); }
+.count dd { margin: 1px 0 0; font-size: 17px; font-weight: 650; color: var(--text); font-variant-numeric: tabular-nums; }
+.rateLine { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 12.5px; color: var(--secondary); }
+.rateLine strong { color: var(--text); font-variant-numeric: tabular-nums; }
+
+.coordinateTable tr[data-polarity="negative_control"] td:first-child { box-shadow: inset 3px 0 0 var(--border-strong); }

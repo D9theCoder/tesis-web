@@ -4,10 +4,10 @@ import { ensureProfile } from "@/lib/server/control/config-store";
 import { tesisProcessEnv } from "@/lib/server/control/env";
 import { ControlError } from "@/lib/server/control/errors";
 import { assertControlAllowed } from "@/lib/server/control/guard";
-import { profileConfigPath } from "@/lib/server/control/paths";
+import { controlRoot, profileConfigPath } from "@/lib/server/control/paths";
 import { readJsonBody } from "@/lib/server/control/request";
 import { controlResponse } from "@/lib/server/control/response";
-import { isSecretKey, tesisRoot } from "@/lib/server/fs-util";
+import { isSecretKey } from "@/lib/server/fs-util";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -20,7 +20,7 @@ function guard(req: Request) {
 
 async function secrets() {
   await ensureProfile();
-  const env = await tesisProcessEnv({ TESIS_ROOT: tesisRoot(), TESIS_WEB_CONFIG_PATH: profileConfigPath() });
+  const env = await tesisProcessEnv({ TESIS_ROOT: controlRoot(), TESIS_WEB_CONFIG_PATH: profileConfigPath() });
   return Object.entries(env).filter(([key, value]) => isSecretKey(key) && typeof value === "string" && value.length >= 4).map(([, value]) => value!);
 }
 

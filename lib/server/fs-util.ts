@@ -16,7 +16,38 @@ export function configuredRoots(name: string, defaults: Root[] = []): Root[] {
     return { id, path: path.resolve(value) };
   });
 }
-export function artifactRoots() { return configuredRoots("TESIS_ARTIFACT_ROOTS", [{ id: "runs", path: runsRoot() }]); }
+/** Legacy conference/rubric checkout (`legacy_rubric`); falls back to TESIS_ROOT. */
+export function legacyRoot() { return process.env.TESIS_LEGACY_ROOT?.trim() || tesisRoot(); }
+/** Revised DVWA + crAPI checkout (`revised_dvwa`, `revised_crapi`); falls back to TESIS_ROOT. */
+export function revisedRoot() { return process.env.TESIS_REVISED_ROOT?.trim() || tesisRoot(); }
+/**
+ * Default discovery roots when TESIS_ARTIFACT_ROOTS is unset: the historical
+ * `TESIS_ROOT/results/runs` root, plus each explicitly configured profile
+ * checkout's results directory. Explicit configuration always wins.
+ */
+function defaultArtifactRoots(): Root[] {
+  const roots: Root[] = [{ id: "runs", path: runsRoot() }];
+  const add = (id: string, candidate: string) => {
+    const resolved = path.resolve(candidate);
+    if (!roots.some(root => resolveInside(root.path, resolved) || resolveInside(resolved, root.path))) roots.push({ id, path: resolved });
+  };
+  if (process.env.TESIS_LEGACY_ROOT?.trim()) add("legacy", path.join(legacyRoot(), "results", "runs"));
+  if (process.env.TESIS_REVISED_ROOT?.trim()) add("revised", path.join(revisedRoot(), "results"));
+  return roots;
+}
+export function artifactRoots() { return configuredRoots("TESIS_ARTIFACT_ROOTS", defaultArtifactRoots()); }
+/**
+ * Checkout family of a configured root, from operator configuration only
+ * (TESIS_LEGACY_ROOT / TESIS_REVISED_ROOT). Used solely as a last-resort
+ * profile hint when recorded evidence is silent; never from a folder name.
+ */
+export function rootCheckoutFamily(root: Root): "legacy" | "revised" | null {
+  const legacy = process.env.TESIS_LEGACY_ROOT?.trim(), revised = process.env.TESIS_REVISED_ROOT?.trim();
+  if (legacy && revised && path.resolve(legacy) === path.resolve(revised)) return null;
+  if (legacy && resolveInside(path.resolve(legacy), root.path)) return "legacy";
+  if (revised && resolveInside(path.resolve(revised), root.path)) return "revised";
+  return null;
+}
 export function reviewRoots() { return configuredRoots("TESIS_REVIEW_ROOTS"); }
 export function resolveInside(base: string, candidate: string): string | null {
   const full = path.resolve(base, candidate), relative = path.relative(path.resolve(base), full);
@@ -87,6 +118,8 @@ export function redact(value: unknown, deep = true, knownSecrets: string[] = [])
       let s = v;
       for (const secret of secrets) s = s.split(secret).join("[REDACTED]");
       s = s.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9+/._~=-]+/gi, "$1 [REDACTED]")
+        // Bare JWTs (e.g. crAPI multi-principal session tokens) outside an Authorization header.
+        .replace(/\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b/g, "[REDACTED]")
         .replace(/\b(sk-[A-Za-z0-9_-]{12,})\b/g, "[REDACTED]")
         .replace(/((?:api[_-]?key|password|passwd|access_token|session_token|token|PHPSESSID)\s*[=:]\s*)[^\s&;,"'<>]+/gi, "$1[REDACTED]")
         .replace(/(Cookie|Set-Cookie|Authorization)\s*:[^\r\n]+/gi, "$1: [REDACTED]")

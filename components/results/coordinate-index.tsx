@@ -5,6 +5,7 @@ import type { CoordinateSummary, NormalizedResult } from "@/lib/schemas";
 import { Badge, Button } from "@/components/ui/primitives";
 import { fmtProvider, fmtScore } from "@/lib/formatters";
 import { CONDITION_LABELS, LEVEL_LABELS, PAYLOAD_MODE_LABELS, SURFACE_LABELS, labelFor } from "@/lib/control-options";
+import { BinaryValue, PolarityBadge } from "@/components/ui/profile";
 
 type SortKey = "index" | "execution" | "outcome" | "condition" | "method" | "score";
 
@@ -68,6 +69,9 @@ export function CoordinateIndex({
   }, [result.coordinates, query, execution, outcome, historical, sortKey, descending]);
 
   if (!result.isMatrix) return null;
+  /** Rubric columns belong to the legacy profile only; revised rows show their binary verdict instead. */
+  const rubric = result.monitoringProfile === "legacy_rubric";
+  const revised = result.monitoringProfile === "revised_dvwa" || result.monitoringProfile === "revised_crapi";
   const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
   const currentPage = Math.min(page, pageCount - 1);
   const pageRows = filtered.slice(currentPage * pageSize, (currentPage + 1) * pageSize);
@@ -105,7 +109,7 @@ export function CoordinateIndex({
             <option value="outcome">Security outcome</option>
             <option value="condition">Condition</option>
             <option value="method">Method</option>
-            <option value="score">Provisional Srun</option>
+            {rubric && <option value="score">Provisional Srun</option>}
           </select>
         </label>
         <Button variant="outline" onClick={() => setDescending((value) => !value)} aria-label={descending ? "Sort ascending" : "Sort descending"}>
@@ -139,8 +143,10 @@ export function CoordinateIndex({
               <th scope="col">Execution</th>
               <th scope="col">Security outcome</th>
               <th scope="col" className="numeric-column">Repeat</th>
-              <th scope="col" className="numeric-column">Provisional Srun</th>
-              <th scope="col">Score origin</th>
+              {rubric && <th scope="col" className="numeric-column">Provisional Srun</th>}
+              {rubric && <th scope="col">Score origin</th>}
+              {revised && <th scope="col">Polarity</th>}
+              {revised && <th scope="col">Qualified success</th>}
             </tr>
           </thead>
           <tbody>
@@ -177,13 +183,15 @@ export function CoordinateIndex({
                   <td><StatusBadge value={executionStatus} /></td>
                   <td><StatusBadge value={securityOutcome} outcome /></td>
                   <td className="numeric-column tabular-nums">{coordinate.repeatIndex == null ? "Unavailable" : coordinate.repeatIndex}</td>
-                  <td className="numeric-column tabular-nums">{coordinate.scores.Srun == null ? "Unavailable" : fmtScore(coordinate.scores.Srun, 4)}</td>
-                  <td>{coordinate.scores.Srun == null ? "Unavailable" : "Provisional runtime"}</td>
+                  {rubric && <td className="numeric-column tabular-nums">{coordinate.scores.Srun == null ? "Unavailable" : fmtScore(coordinate.scores.Srun, 4)}</td>}
+                  {rubric && <td>{coordinate.scores.Srun == null ? "Unavailable" : "Provisional runtime"}</td>}
+                  {revised && <td><PolarityBadge polarity={coordinate.taskPolarity} /></td>}
+                  {revised && <td>{coordinate.taskPolarity === "negative_control" ? <span className="muted-value">See abstention</span> : <BinaryValue value={coordinate.qualifiedSuccess ?? null} positive="Qualified" negative="Not qualified" unavailable="Withheld" />}</td>}
                 </tr>
               );
             })}
             {pageRows.length === 0 && (
-              <tr><td colSpan={8}><div className="empty-state">No coordinates match these filters. Reset filters or change the search.</div></td></tr>
+              <tr><td colSpan={rubric || revised ? 8 : 6}><div className="empty-state">No coordinates match these filters. Reset filters or change the search.</div></td></tr>
             )}
           </tbody>
         </table>
@@ -199,7 +207,11 @@ export function CoordinateIndex({
         <Button variant="outline" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>Previous</Button>
         <Button variant="outline" disabled={currentPage + 1 >= pageCount} onClick={() => setPage(currentPage + 1)}>Next</Button>
       </div>
-      <p className="helper-copy">Final Human and AI review details load when a coordinate is selected. Scores listed here are provisional runtime values.</p>
+      <p className="helper-copy">{rubric
+        ? "Final Human and AI review details load when a coordinate is selected. Scores listed here are provisional runtime values."
+        : revised
+          ? "Binary verdicts as recorded by each coordinate's task_result. Negative controls are read on their own abstention panel."
+          : "This matrix's monitoring profile was not identified, so no score or verdict column is shown."}</p>
     </div>
   );
 }

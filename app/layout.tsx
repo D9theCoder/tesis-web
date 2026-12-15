@@ -14,7 +14,7 @@ const geist = localFont({
 export const metadata: Metadata = {
   title: "TESIS Console",
   description:
-    "Runtime control plane and evidence console for the TESIS autonomous penetration-testing framework (DVWA sandbox).",
+    "Observer and control console for TESIS, an academic benchmark harness evaluating LLM agents against locally sandboxed DVWA and OWASP crAPI fixtures.",
 };
 
 export default function RootLayout({

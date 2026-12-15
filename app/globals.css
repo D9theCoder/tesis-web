@@ -252,7 +252,7 @@ svg { flex-shrink: 0; }
 .runtime-toolbar h1 { margin-bottom: 5px; }
 .runtime-dashboard { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 16px; align-items: start; }
 .akg-panel, .runtime-sidebar > section { min-width: 0; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
-.akg-panel { height: clamp(480px, calc(100dvh - 300px), 700px); min-height: 480px; }
+.akg-panel { height: clamp(560px, calc(100dvh - 220px), 780px); min-height: 560px; }
 .runtime-sidebar { display: grid; gap: 16px; min-width: 0; }
 .runtime-sidebar > section { max-height: 490px; overflow: auto; }
 .runtime-panel-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 12px 14px; border-bottom: 1px solid var(--border); }
@@ -629,7 +629,7 @@ svg { flex-shrink: 0; }
 .compact-empty-state { padding: 14px 0; text-align: left; }
 .compact-empty-state p { margin: 8px 0 0; }
 @media (min-width: 1201px) {
-  .runtime-dashboard { --live-height: clamp(520px, calc(100dvh - 330px), 800px); }
+  .runtime-dashboard { --live-height: clamp(620px, calc(100dvh - 210px), 860px); }
   .akg-panel { height: var(--live-height); }
   .runtime-sidebar { height: var(--live-height); grid-template-rows: minmax(0,3fr) minmax(0,4fr) minmax(0,3fr); }
   .runtime-sidebar > section { max-height: none; min-height: 0; }
@@ -2434,3 +2434,73 @@ svg { flex-shrink: 0; }
 }
 /* The ring stays outside the fill, which is the accent colour too. */
 :root[data-theme="hacker"] .control-segmented > button:focus-visible { outline-offset: 1px; }
+
+/* ---------------------------------------------------------------------------
+   Monitoring profiles and revised binary verdicts.
+   Profile identity rides on a drawn glyph and label over a neutral surface;
+   status hues keep their outcome/review meanings (Signal Separation Rule).
+   A null verdict is drawn with a dashed boundary so it can never read as 0.
+   --------------------------------------------------------------------------- */
+.profile-badge { color: var(--text); background: var(--surface); border-color: var(--border-strong); font-weight: 600; }
+.profile-badge[data-profile="unknown"] { color: var(--muted); border-style: dashed; font-weight: 500; }
+.profile-badge svg, .polarity-badge svg { flex-shrink: 0; }
+.polarity-badge { color: var(--secondary); background: var(--surface-subtle); border-color: var(--border); }
+.polarity-badge[data-polarity="negative_control"] { border-style: dashed; border-color: var(--border-strong); color: var(--text); }
+.polarity-badge[data-polarity="unrecorded"] { color: var(--muted); border-style: dotted; }
+
+.binary-value { display: inline-flex; align-items: center; gap: 7px; min-height: 26px; font-size: 13px; color: var(--text); }
+.binary-digit { display: inline-grid; place-items: center; min-width: 26px; height: 24px; padding: 0 6px; border-radius: 5px; border: 1px solid var(--border-strong);
+  font-family: var(--font-mono); font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; background: var(--surface); }
+.binary-value[data-state="one"][data-tone="outcome"] .binary-digit { color: var(--success); border-color: rgb(var(--success-rgb) / .55); background: rgb(var(--success-rgb) / .08); }
+.binary-value[data-state="zero"][data-tone="outcome"] .binary-digit { color: var(--secondary); border-color: var(--border-strong); background: var(--surface-subtle); }
+.binary-value[data-state="null"] .binary-digit { color: var(--muted); border-style: dashed; background: transparent; font-weight: 500; font-size: 11px; letter-spacing: .02em; }
+.binary-value[data-state="null"] .binary-label { color: var(--muted); }
+.binary-value[data-tone="neutral"][data-state="one"] .binary-digit { color: var(--text); border-color: var(--text); }
+
+.attribution-value { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text); }
+.attribution-value[data-attribution="supported"] svg { color: var(--success); }
+.attribution-value[data-attribution="rejected"] svg { color: var(--danger); }
+.attribution-value[data-attribution="unresolved"] { color: var(--review); }
+.attribution-value[data-attribution="not_applicable"], .attribution-value[data-attribution="unrecorded"] { color: var(--muted); }
+
+.digest-chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px 2px 8px; min-height: 28px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface-subtle); font-size: 11px; color: var(--secondary); max-width: 100%; }
+.digest-chip code { font-family: var(--font-mono); font-size: 11.5px; color: var(--text); }
+.digest-chip .digest-label { font-family: var(--font-mono); color: var(--muted); }
+.digest-chip[data-missing="true"] { border-style: dashed; padding-right: 8px; color: var(--muted); }
+
+.belief-badge { display: inline-flex; align-items: center; gap: 3px; padding: 1px 5px; border-radius: 3px; font-size: 10px; font-weight: 600; letter-spacing: .02em;
+  border: 1px solid var(--border); color: var(--muted); background: var(--surface); line-height: 1.4; }
+.belief-badge[data-belief="unknown"] { border-style: dashed; }
+.belief-badge[data-belief="probed"] { color: var(--warning); border-color: rgb(var(--warning-rgb) / .45); }
+.belief-badge[data-belief="confirmed"] { color: var(--success); border-color: rgb(var(--success-rgb) / .5); background: rgb(var(--success-rgb) / .07); }
+.belief-badge[data-belief="refuted"] { color: var(--secondary); border-color: var(--border-strong); text-decoration: line-through; text-decoration-thickness: 1px; }
+
+.rule-note { display: flex; align-items: flex-start; gap: 7px; margin: 0; font-size: 12px; color: var(--muted); line-height: 1.5; }
+.rule-note svg { flex-shrink: 0; margin-top: 2px; }
+
+.profile-filter { display: inline-flex; flex-wrap: wrap; gap: 0; border: 1px solid var(--border-strong); border-radius: 6px; overflow: hidden; background: var(--surface); }
+.profile-filter button { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 6px 12px; font-size: 12.5px; color: var(--secondary); border-right: 1px solid var(--border); background: transparent; }
+.profile-filter button:last-child { border-right: 0; }
+.profile-filter button:hover { background: var(--surface-hover); }
+.profile-filter button[aria-pressed="true"], .profile-filter button[aria-checked="true"] { background: var(--accent-soft); color: var(--text); font-weight: 600; box-shadow: inset 0 -2px 0 var(--accent); }
+.profile-filter button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (max-width: 640px) { .profile-filter button { min-height: 44px; } }
+
+/* Two-layer AKG: layer line, belief markers, unavailable grounded snapshot. */
+.akg-node { position: relative; }
+.akg-node-belief { position: absolute; top: -9px; right: 6px; line-height: 0; }
+.akg-node-belief .belief-badge { background: var(--akg-card); }
+.akg-node[data-belief="refuted"] { border-style: dashed; }
+.akg-layer-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 6px; }
+.akg-layer-steps { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); }
+.akg-layer-steps > span[data-active] { padding: 2px 7px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); }
+.akg-layer-steps > span[data-active="true"] { color: var(--text); border-color: var(--border-strong); font-weight: 600; }
+.akg-digests { display: inline-flex; flex-wrap: wrap; gap: 5px; }
+.akg-legend-beliefs { flex-wrap: wrap; gap: 6px; }
+.akg-unavailable { margin: 18px; padding: 18px; border: 1px dashed var(--border-strong); border-radius: 6px; color: var(--secondary); font-size: 13px; max-width: 70ch; }
+.akg-unavailable h3 { font-size: 14px; color: var(--text); margin-bottom: 6px; }
+.akg-unavailable ul { margin-top: 8px; padding-left: 18px; list-style: disc; font-size: 12px; color: var(--muted); }
+.coordinate-profile-line { display: flex; flex-wrap: wrap; gap: 5px; padding: 10px 14px 0; }
+.coordinate-digests { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 10px; }
+.profile-filter button:disabled { cursor: not-allowed; opacity: .62; }
+.profile-filter button[aria-checked="true"]:disabled { opacity: 1; }

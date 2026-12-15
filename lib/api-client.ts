@@ -14,6 +14,8 @@ import {
   controlJobListResponse,
   controlJobLogResponse,
   controlJobSchema,
+  controlProfileStateSchema,
+  type ControlProfileState,
   controlModelsResponse,
   controlReasoningRequest,
   controlReasoningResponse,
@@ -271,4 +273,9 @@ export async function startDoctorRun(live = false): Promise<ControlJob> {
     parse: (value) => value as { job: unknown },
   });
   return controlJobSchema.parse(payload.job);
+}
+
+/** Select the control profile (checkout + config template). Loopback-gated server side. */
+export async function saveControlProfile(profile: ControlProfileState["active"], signal?: AbortSignal): Promise<ControlProfileState> {
+  return sendJson("/api/control/profile", "POST", { profile }, controlProfileStateSchema, signal);
 }

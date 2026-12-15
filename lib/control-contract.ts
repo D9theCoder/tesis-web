@@ -60,6 +60,7 @@ export const controlJobSchema = z
     signal: z.string().nullish(),
     argv: z.array(z.string()).default([]),
     configPath: z.string().default(""),
+    profile: z.enum(["legacy_rubric", "revised_dvwa", "revised_crapi"]).nullish(),
     result: z.record(z.unknown()).nullish(),
     error: z.string().nullish(),
     cancelRequestedAt: z.string().nullish(),
@@ -161,6 +162,21 @@ export const controlTargetSummarySchema = z
   })
   .passthrough();
 
+/** Active control profile and the fixed checkout/template each profile maps to. */
+export const controlProfileStateSchema = z.object({
+  active: z.enum(["legacy_rubric", "revised_dvwa", "revised_crapi"]),
+  /** True when TESIS_CONTROL_PROFILE pins the profile; the UI cannot switch it. */
+  pinned: z.boolean().default(false),
+  options: z.array(z.object({
+    id: z.enum(["legacy_rubric", "revised_dvwa", "revised_crapi"]),
+    label: z.string(),
+    checkoutRoot: z.string(),
+    sourceConfig: z.string(),
+    checkoutConfigured: z.boolean(),
+  })).default([]),
+});
+export type ControlProfileState = z.infer<typeof controlProfileStateSchema>;
+
 export const controlSchemaResponse = z
   .object({
     configPath: z.string(),
@@ -186,6 +202,7 @@ export const controlSchemaResponse = z
       .object({ enabled: z.boolean(), reason: z.string().nullish() })
       .optional(),
     activeJob: controlJobSchema.nullish(),
+    profile: controlProfileStateSchema.optional(),
   })
   .passthrough();
 

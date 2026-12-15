@@ -4,11 +4,17 @@ import {
 } from "@/lib/schemas";
 import { canonicalStatus, coverage, finite, mergeArtifact, metricReading, record, text, workflowProgress } from "@/lib/artifact-contract";
 import { extractText, truncate } from "@/lib/formatters";
+import {
+  classifyMonitoringProfile, parseTaskEvaluation, parseTaskResources, recordedBeliefStates, recordedBenchmarkId,
+  recordedDigests, recordedTaskPolarity, summarizePopulation, isRevisedProfile, type MonitoringProfile, type TaskEvaluation,
+} from "@/lib/monitoring-profile";
 
 export function compositeFormula() { return "Srun = 0.20·Smethod + 0.20·Spayload + 0.30·Sexploit + 0.10·Schain + 0.20·Soutput"; }
 const strings = (v: unknown) => Array.isArray(v) ? v.filter((s): s is string => typeof s === "string") : [];
 const dimensions: ScoreDimension[] = ["Smethod", "Spayload", "Sexploit", "Schain", "Soutput", "Srun"];
-function deriveDimensions(m: Record<string, unknown>) {
+/** Rubric dimensions belong to legacy_rubric only; revised profiles never derive them. */
+function deriveDimensions(m: Record<string, unknown>, profile: MonitoringProfile = "legacy_rubric") {
+  if (isRevisedProfile(profile)) return {};
   const scores: Partial<Record<ScoreDimension, number>> = {};
   const projected = record(record(m.observer_runtime_scores).components);
   for (const dimension of dimensions) { const value = finite(projected[dimension]); if (value !== null) scores[dimension] = value; }
@@ -50,8 +56,12 @@ function historical(value: unknown) {
   const parsed = historicalAnalysisSchema.safeParse(value);
   return parsed.success ? parsed.data : null;
 }
-function coordinate(raw: Record<string, unknown>, index: number, parentId: string | null): CoordinateSummary {
+function coordinate(raw: Record<string, unknown>, index: number, parentId: string | null, parentProfile: MonitoringProfile | null = null): CoordinateSummary {
   const m = mergeArtifact(raw), config = record(m.config);
+  const own = classifyMonitoringProfile(m);
+  // A coordinate summary may carry only metadata; inherit the parent profile only when its own evidence is silent.
+  const profile = own.profile === "unknown" && parentProfile ? parentProfile : own.profile;
+  const evaluation = isRevisedProfile(profile) ? parseTaskEvaluation(m) : null;
   return { executionId: text(m.execution_id) ?? `unavailable-${index}`, runId: text(m.run_id),
     index: finite(m.coordinate_index) ?? (finite(m.index) !== null ? Math.max(0, Number(m.index) - 1) : index),
     status: text(m.status) ?? "unknown", ...canonicalStatus(m), matrixExecutionId: text(m.matrix_execution_id) ?? parentId,
@@ -60,9 +70,11 @@ function coordinate(raw: Record<string, unknown>, index: number, parentId: strin
     securityLevel: text(m.security_level ?? config.security_level) ?? undefined, payloadMode: text(m.payload_mode ?? config.payload_mode) ?? undefined,
     experimentCondition: text(m.experiment_condition ?? config.experiment_condition) ?? undefined, targetMethod: text(m.target_method ?? config.target_method) ?? undefined,
     selectedMethod: text(m.selected_method), confirmedVulns: strings(m.confirmed_vulns), achievedOutcomes: strings(m.achieved_outcomes),
-    scores: deriveDimensions(m), artifactPath: text(m.artifact ?? m.artifact_path) ?? undefined,
+    scores: deriveDimensions(m, profile), artifactPath: text(m.artifact ?? m.artifact_path) ?? undefined,
     hasArtifact: typeof m.has_artifact === "boolean" ? m.has_artifact : !!m.final_state || !!m.execution_log,
-    historicalAnalysis: historical(m.historical_analysis) };
+    historicalAnalysis: historical(m.historical_analysis),
+    monitoringProfile: profile, benchmarkId: recordedBenchmarkId(m), taskPolarity: recordedTaskPolarity(m),
+    outcomeSuccess: evaluation?.outcomeSuccess ?? null, attribution: evaluation?.attribution ?? null, qualifiedSuccess: evaluation?.qualifiedSuccess ?? null };
 }
 function stableId(value: unknown): string {
   // Browser-safe content fingerprint for legacy records lacking persistent IDs.
@@ -165,7 +177,8 @@ export function normalizeResult(rawJson: unknown, sourceMode?: string): Normaliz
   const bundle = container.schema_version === "observer-result.v1" ? resultBundleSchema.parse(container) : null;
   const raw = artifactSchema.parse(bundle?.artifact ?? container), m = mergeArtifact(raw), config = record(m.config);
   const isMatrix = sourceMode === "matrix" || Array.isArray(raw.runs) || raw.matrix === true;
-  const executionId = raw.execution_id, scores = deriveDimensions(m), timing = record(m.timing), totals = record(m.totals);
+  const classification = classifyMonitoringProfile(m), profile = classification.profile;
+  const executionId = raw.execution_id, scores = deriveDimensions(m, profile), timing = record(m.timing), totals = record(m.totals);
   const cov = coverage(raw), reads: NormalizedResult["metricReadings"] = {};
   for (const key of ["consistency_score", "token_cost", "token_cost_per_success"]) {
     reads[key] = record(m.observer_metrics)[key] ? metricReading({ [key]: record(m.observer_metrics)[key] },key) : isMatrix && record(totals.metrics)[key] ? metricReading({ [key]: record(totals.metrics)[key] },key) : metricReading(m,key);
@@ -182,13 +195,29 @@ export function normalizeResult(rawJson: unknown, sourceMode?: string): Normaliz
       for (const [key,children] of grouped) { const c = coverage({ runs: children }); if (c) groupCoverages[key] = { ...c, legacyTotals: null }; }
     }
   }
+  const taskResult = isRevisedProfile(profile) ? parseTaskEvaluation(m) : null;
+  const coordinates = Array.isArray(raw.runs) ? raw.runs.map((child,index) => coordinate(record(child), index, executionId, profile)) : [coordinate(raw,0,null)];
+  let population: NormalizedResult["population"] = null;
+  if (isMatrix && Array.isArray(raw.runs) && coordinates.some(row => isRevisedProfile(row.monitoringProfile))) {
+    // Only revised coordinates with a canonical task_result enter the population; never legacy composites.
+    const evaluations = raw.runs.map(child => {
+      const merged = mergeArtifact(record(child));
+      return isRevisedProfile(classifyMonitoringProfile(merged).profile) ? parseTaskEvaluation(merged) : null;
+    }).filter((evaluation): evaluation is TaskEvaluation => evaluation !== null);
+    population = summarizePopulation(evaluations);
+  }
+  const digests = recordedDigests(m);
   const result: NormalizedResult = {
+    monitoringProfile: profile, profileBasis: classification.basis, benchmarkId: recordedBenchmarkId(m), taskPolarity: recordedTaskPolarity(m),
+    groundedAkgSha256: digests.groundedAkgSha256, inventorySha256: digests.inventorySha256, beliefStates: recordedBeliefStates(m),
+    taskResult, resources: isRevisedProfile(profile) ? parseTaskResources(m) : null, population,
+    attributionReviews: bundle?.attributionReviews ?? [],
     workflow: workflowProgress(m),
     executionId, runId: text(m.run_id), mode: isMatrix ? "matrix" : "single-run", status: text(m.status) ?? "unknown", ...canonicalStatus(m),
     matrixExecutionId: bundle?.matrixExecutionId ?? text(m.matrix_execution_id), repeatIndex: finite(m.repeat_index ?? config.repeat_index),
-    source: bundle?.source ?? null, reviews: bundle?.reviews ?? null, diagnostics: bundle?.diagnostics ?? [],
+    source: bundle?.source ?? null, reviews: bundle?.reviews ?? null, diagnostics: [...bundle?.diagnostics ?? [], ...classification.diagnostics, ...taskResult?.diagnostics ?? []],
     historicalAnalysis: bundle?.historicalAnalysis ?? historical(m.historical_analysis), coverage: cov, groupCoverages, metricReadings: reads,
-    scoreOrigin: "scoring.v2 · provisional runtime artifact", taskResult: text(m.task_result), experimentOutcome: text(m.experiment_outcome),
+    scoreOrigin: isRevisedProfile(profile) ? "task-evaluation · binary task result" : "scoring.v2 · provisional runtime artifact", legacyTaskResult: isRevisedProfile(profile) ? null : text(m.task_result), experimentOutcome: text(m.experiment_outcome),
     provider: text(m.provider ?? config.provider) ?? undefined, model: text(m.model ?? config.model) ?? text(record(config.model).model_name) ?? undefined,
     modelProfile: text(m.model_profile ?? config.model_profile) ?? undefined, surface: text(m.surface ?? config.surface) ?? undefined,
     securityLevel: text(m.security_level ?? config.security_level) ?? undefined, payloadMode: text(m.payload_mode ?? config.payload_mode) ?? undefined,
@@ -197,8 +226,8 @@ export function normalizeResult(rawJson: unknown, sourceMode?: string): Normaliz
     endedAt: text(timing.ended_at ?? m.ended_at) ?? undefined, durationMs: finite(timing.duration_ms ?? m.duration_ms) ?? undefined,
     configFingerprint: text(m.config_fingerprint) ?? undefined, schemaVersion: text(m.schema_version) ?? undefined,
     isMatrix, selectedMethod: text(m.selected_method), viableMethods: strings(m.viable_methods), akgPath: strings(m.akg_path),
-    confirmedVulns: strings(m.confirmed_vulns), achievedOutcomes: strings(m.achieved_outcomes), scores, scoringRows: buildScoreRows(scores), evidenceRows: buildEvidenceRows(m),
-    coordinates: Array.isArray(raw.runs) ? raw.runs.map((child,index) => coordinate(record(child), index, executionId)) : [coordinate(raw,0,null)],
+    confirmedVulns: strings(m.confirmed_vulns), achievedOutcomes: strings(m.achieved_outcomes), scores, scoringRows: isRevisedProfile(profile) ? [] : buildScoreRows(scores), evidenceRows: buildEvidenceRows(m),
+    coordinates,
     totalRuns: cov?.represented, successfulRuns: cov?.completed, errorRuns: cov?.failed, cancelledRuns: cov?.interrupted, skippedRuns: cov?.skipped,
     metrics: buildMetrics(m), raw: bundle ? container : raw,
   };

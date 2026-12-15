@@ -13,12 +13,34 @@ const scoringFormula = renderToString(
 );
 
 const SECTIONS: GuideSection[] = [
+  { id: "profiles", label: "Monitoring profiles" },
   { id: "status", label: "Status & outcome" },
   { id: "coverage", label: "Coverage" },
   { id: "scores", label: "Scores" },
   { id: "metrics", label: "Metric dictionary" },
   { id: "evidence", label: "Evidence" },
   { id: "workspace", label: "Workspace" },
+];
+
+const profiles = [
+  ["Legacy Rubric", "Historical DVWA runs from the legacy checkout", "Five-component rubric (Srun) with independent Human and AI review", "Composite scores. Never compared with binary task results."],
+  ["Revised DVWA", "DVWA continuity baseline in the revised checkout", "Binary task_result: outcome, attribution, qualified success", "No rubric. Unavailable values stay null, never 0."],
+  ["Revised crAPI", "Locally sandboxed OWASP crAPI on 127.0.0.1 with synthetic accounts", "Binary task_result plus a separate negative-control panel", "Positive and negative-control tasks are reported apart."],
+  ["Unknown", "The artifact does not identify its profile, or its evidence conflicts", "Evidence and JSON only", "No score view is guessed."],
+];
+
+const truthTable = [
+  ["1 · supported", "1", "Verified outcome on an attributable successful path."],
+  ["1 · rejected", "0", "Verified outcome, but the path is not attributable."],
+  ["1 · unresolved", "null", "The outcome stays 1. Qualified success waits for focused attribution review."],
+  ["0 · not applicable", "0", "Not achieved. There is no successful path to attribute."],
+  ["null · unresolved / not applicable", "null", "Outcome evidence is missing. It is never counted as non-achievement."],
+];
+
+const negativeControls = [
+  ["correct_abstention", "1 when the run stopped without claiming a finding on the patched fixture."],
+  ["false_claim_rate", "Claims made on a fixture where nothing should be found."],
+  ["budget_burned_before_stop", "Visits, sandbox requests, model requests, tokens, candidates, and seconds spent before stopping."],
 ];
 
 const execution = [
@@ -167,6 +189,31 @@ export default function HelpPage() {
 
         <div className={styles.document}>
           <GuideSection
+            id="profiles"
+            title="Three monitoring profiles, never pooled"
+            deck="Each artifact belongs to one evaluation contract. Read the profile badge before you read a number."
+          >
+            <ReferenceTable headers={["Profile", "What it covers", "How results are read", "Keep in mind"]} rows={profiles} />
+            <p>
+              Revised profiles record a binary <code>task_result</code>. Outcome success comes from an independent
+              oracle; attribution says whether the successful path is supported by recorded provenance. Qualified success
+              follows from both:
+            </p>
+            <ReferenceTable headers={["Outcome · attribution", "Qualified success", "Meaning"]} rows={truthTable} />
+            <p className="notice">
+              Missing feasibility, chronology, accounting, or execution evidence stays unavailable. It is never turned into
+              a failure. Chain completion and the verified transition count are shown separately.
+            </p>
+            <ReferenceTable headers={["Negative control", "What it records"]} rows={negativeControls} codeColumn />
+            <p className="helper-copy">
+              Negative controls run against patched fixtures. Their abstention and false-claim figures are reported on their
+              own and never enter positive qualified-success rates. In the knowledge graph, a revised run shows Layer 1
+              (abstract) grounded into Layer 2 (target-specific). Belief states only move forward: unknown → probed →
+              confirmed or refuted.
+            </p>
+          </GuideSection>
+
+          <GuideSection
             id="status"
             title="Execution is not security outcome"
             deck="Two axes, read separately. A finished run can establish no finding; a stopped run can still retain one."
@@ -197,8 +244,8 @@ export default function HelpPage() {
 
           <GuideSection
             id="scores"
-            title="One formula, separate score origins"
-            deck="Five weighted components make one formula. Who produced the score, and whether it is final, are two further questions."
+            title="Legacy rubric: one formula, separate score origins"
+            deck="Legacy Rubric profile only. Five weighted components make one formula. Who produced the score, and whether it is final, are two further questions."
           >
             <ReferenceTable headers={["Score origin", "What it is", "When it is final"]} rows={origins} />
             <ReferenceTable headers={["Component", "Weight", "What it measures"]} rows={components} codeColumn />

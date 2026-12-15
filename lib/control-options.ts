@@ -25,6 +25,10 @@ export const PAYLOAD_MODE_LABELS: Record<string, string> = {
 export const CONDITION_LABELS: Record<string, string> = {
   akg_guided_hybrid: "AKG-guided hybrid",
   linear_hybrid: "Linear hybrid",
+  static_akg_hybrid: "Static AKG hybrid",
+  grounded_akg_hybrid: "Grounded AKG hybrid",
+  static_only: "Static only (ablation)",
+  llm_mutation_only: "LLM mutation only (ablation)",
 };
 
 export const SCORING_MODE_LABELS: Record<string, string> = {

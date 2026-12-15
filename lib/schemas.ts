@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { BeliefState, MonitoringProfile, PopulationSummary, TaskEvaluation, TaskPolarity, TaskResources, BenchmarkId, Attribution, Binary } from "@/lib/monitoring-profile";
 
 /**
  * Shared TypeScript schemas and types for the TESIS observer frontend.
@@ -121,6 +122,14 @@ export const runSummarySchema = z.object({
   securityOutcome: z.enum(["confirmed", "no_finding", "unconfirmed", "fixture_limited"]).nullable().optional(),
   executionReason: z.record(z.unknown()).nullable().optional(), securityOutcomeReason: z.record(z.unknown()).nullable().optional(),
   diagnostics: z.array(z.string()).optional(), sourceHash: z.string().nullable().optional(),
+  monitoringProfile: z.enum(["legacy_rubric", "revised_dvwa", "revised_crapi", "unknown"]).optional(),
+  profileBasis: z.array(z.string()).optional(),
+  benchmarkId: z.enum(["dvwa", "crapi"]).nullable().optional(),
+  taskPolarity: z.enum(["positive", "negative_control"]).nullable().optional(),
+  groundedAkgSha256: z.string().nullable().optional(), inventorySha256: z.string().nullable().optional(),
+  outcomeSuccess: z.union([z.literal(0), z.literal(1)]).nullable().optional(),
+  attribution: z.enum(["supported", "rejected", "unresolved", "not_applicable"]).nullable().optional(),
+  qualifiedSuccess: z.union([z.literal(0), z.literal(1)]).nullable().optional(),
   eventCount: z.number().optional(),
   cursor: z.number().optional(),
 });
@@ -141,7 +150,7 @@ export type RunListResponse = z.infer<typeof runListResponseSchema>;
 // AKG snapshot
 // ---------------------------------------------------------------------------
 
-export type AkgNodeKind = "entry" | "surface" | "method" | "confirmed" | "outcome";
+export type AkgNodeKind = "entry" | "surface" | "method" | "confirmed" | "outcome" | "capability";
 
 export interface AkgNodeState {
   active: boolean;
@@ -159,6 +168,12 @@ export interface AkgNode {
   type: string;
   method?: string;
   label?: string;
+  /** 2-layer AKG: abstract (Layer 1) or target-grounded (Layer 2) node. */
+  layer?: "abstract" | "grounded";
+  abstractNode?: string;
+  endpoint?: string;
+  httpMethod?: string;
+  principalScope?: string;
   payloadProfile?: {
     payload_mode?: string;
     seed_payload_refs?: string[];
@@ -176,6 +191,8 @@ export interface AkgEdge {
   preconditions: string[];
   targetAgent?: string;
   priority: number;
+  ruleId?: string;
+  confidenceTier?: string;
 }
 
 export interface AkgSnapshot {
@@ -184,6 +201,16 @@ export interface AkgSnapshot {
   edges: AkgEdge[];
   source?: string;
   executionId?: string; ownerExecutionId?: string; sha256?: string; sourcePath?: string;
+  /** `static` legacy DVWA AKG or `grounded` 2-layer snapshot. */
+  model?: "static" | "grounded";
+  monitoringProfile?: MonitoringProfile;
+  benchmarkId?: BenchmarkId | null;
+  groundedAkgSha256?: string | null;
+  inventorySha256?: string | null;
+  abstractAkgSha256?: string | null;
+  groundingMode?: string | null;
+  beliefStates?: Record<string, BeliefState> | null;
+  diagnostics?: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -252,6 +279,12 @@ export interface CoordinateSummary {
   achievedOutcomes: string[];
   scores: Partial<Record<ScoreDimension, number>>;
   artifactPath?: string;
+  monitoringProfile?: MonitoringProfile;
+  benchmarkId?: BenchmarkId | null;
+  taskPolarity?: TaskPolarity | null;
+  outcomeSuccess?: Binary;
+  attribution?: Attribution | null;
+  qualifiedSuccess?: Binary;
 }
 
 export interface NormalizedResult {
@@ -271,11 +304,26 @@ export interface NormalizedResult {
   groupCoverages: Record<string, Coverage>;
   metricReadings: Record<string, MetricReading>;
   scoreOrigin: string;
+  /** Monitoring profile decided from recorded evidence (MONITORING_PROFILES_SPEC §2). */
+  monitoringProfile: MonitoringProfile;
+  profileBasis: string[];
+  benchmarkId: BenchmarkId | null;
+  taskPolarity: TaskPolarity | null;
+  groundedAkgSha256: string | null;
+  inventorySha256: string | null;
+  beliefStates: Record<string, BeliefState> | null;
+  /** Canonical revised task_result; null for legacy rubric artifacts. */
+  taskResult: TaskEvaluation | null;
+  resources: TaskResources | null;
+  /** Revised matrix populations, strictly separated by task polarity. */
+  population: PopulationSummary | null;
+  attributionReviews: AttributionReview[];
   executionId: string;
   runId: string | null;
   mode: "single-run" | "matrix";
   status: string;
-  taskResult: string | null;
+  /** Pre-cutover string label; read-only legacy compatibility. */
+  legacyTaskResult: string | null;
   experimentOutcome: string | null;
   provider?: string;
   model?: string;
@@ -385,7 +433,7 @@ export const reviewMetricsSchema = z.object({
 export const reviewReceiptSchema = z.object({
   artifact_type: z.literal("thesis_score_receipt"), execution_id: z.string(), run_id: z.string().nullable().optional(),
   source_sha256: z.string().regex(/^[a-f0-9]{64}$/), source_path: z.string(),
-  rubric_version: z.literal("scoring.v4"), scoring_mode: z.enum(["human", "ai"]), status: z.literal("final"),
+  rubric_version: z.enum(["scoring.v4", "thesis-scoring"]), scoring_mode: z.enum(["human", "ai"]), status: z.literal("final"),
   selection: z.enum(["human", "ai", "both"]).nullable().optional(),
   generated_at: z.string().datetime({ offset: true }), method: z.string(), config: z.record(z.unknown()),
   components: componentSchema, Spayload_final: z.number().finite().min(0).max(4), Srun_final: z.number().finite().min(0).max(4),
@@ -437,9 +485,18 @@ export const resultBundleSchema = z.object({
   reviews: reviewBundleSchema, diagnostics: z.array(z.string()),
   historicalAnalysis: historicalAnalysisSchema.nullable(), matrixExecutionId: z.string().nullable(),
   coordinateIndex: z.number().int().nonnegative().nullable(),
+  attributionReviews: z.array(z.lazy(() => attributionReviewSchema)).optional(),
 });
+/** Focused revised attribution review: interprets attribution only, never the outcome. */
+export const attributionReviewSchema = z.object({
+  path: z.string(), sha256: z.string(), accepted: z.boolean(), reason: z.string().nullable(),
+  verdict: z.enum(["supported", "rejected", "unresolved"]).nullable(),
+  reviewerId: z.string().nullable(), reviewVersion: z.string().nullable(), timestamp: z.string().nullable(),
+  evidenceRefs: z.array(z.string()), rationale: z.string().nullable(),
+});
+export type AttributionReview = z.infer<typeof attributionReviewSchema>;
 export const workflowProgressSchema = z.object({
-  protocol_version: z.literal("workflow.v2"), iteration_unit: z.literal("method_visit"),
+  protocol_version: z.enum(["workflow.v2", "method-workflow"]), iteration_unit: z.literal("method_visit"),
   iteration_count: z.number().int().nonnegative(), max_iterations: z.number().int().positive(),
   stop_policy: z.enum(["impact", "coverage"]), coverage_target: z.number().min(0).max(1),
   method_coverage: z.object({ attempted: z.number().int().nonnegative(), total: z.number().int().nonnegative(),
@@ -550,4 +607,10 @@ export interface LiveRunState {
   metrics: OutcomeMetrics;
   hasArtifact: boolean;
   artifactReady: boolean;
+  monitoringProfile: MonitoringProfile;
+  benchmarkId: BenchmarkId | null;
+  taskPolarity: TaskPolarity | null;
+  groundedAkgSha256: string | null;
+  inventorySha256: string | null;
+  beliefStates: Record<string, BeliefState>;
 }

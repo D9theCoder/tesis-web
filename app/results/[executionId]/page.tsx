@@ -23,6 +23,9 @@ import { CopyButton } from "@/components/ui/copy-button";
 import { fmtProvider, fmtDuration, fmtIsoFromStr, normalizeRunStatus, prettyJson } from "@/lib/formatters";
 import { CONDITION_LABELS, LEVEL_LABELS, PAYLOAD_MODE_LABELS, SURFACE_LABELS, labelFor } from "@/lib/control-options";
 import { ResultsSummary } from "@/components/results/status-details";
+import { NegativeControlPanel, PopulationPanel, ResourcesPanel, TaskCoordinateTable, TaskEvaluationPanel } from "@/components/results/task-evaluation";
+import { PolarityBadge, ProfileBadge } from "@/components/ui/profile";
+import { isRevisedProfile } from "@/lib/monitoring-profile";
 import { normalizeResult } from "@/lib/result-normalizer";
 import { evidenceForReference } from "@/lib/evidence-ref";
 import { useReadResource } from "@/lib/use-read-resource";
@@ -139,12 +142,15 @@ function ResultsExplorer({ executionId }: { executionId: string }) {
     payload_mode: selectedSummary.payloadMode,
     repeat_index: selectedSummary.repeatIndex,
     experiment_condition: selectedSummary.experimentCondition,
+    monitoring_profile: selectedSummary.monitoringProfile,
+    task_polarity: selectedSummary.taskPolarity,
   }) : aggregate);
+  const revised = isRevisedProfile(header.monitoringProfile);
 
   const tabs: Array<{ value: Tab; label: string; badge?: number }> = [
     { value: "summary", label: "Summary" },
     { value: "evidence", label: "Evidence", badge: viewResult?.evidenceRows.length },
-    { value: "scoring", label: "Scoring" },
+    { value: "scoring", label: revised ? "Task evaluation" : header.monitoringProfile === "unknown" ? "Evaluation" : "Scoring" },
   ];
   if (aggregate.isMatrix) tabs.push({ value: "matrix", label: "Matrix", badge: aggregate.coordinates.length });
   tabs.push({ value: "json", label: "JSON" });
@@ -164,8 +170,10 @@ function ResultsExplorer({ executionId }: { executionId: string }) {
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="page-title">Experiment results</h1>
               <StatusBadge status={header.executionStatus ?? "unknown"} />
+              <ProfileBadge profile={header.monitoringProfile} basis={header.profileBasis} />
+              {revised && !header.isMatrix && <PolarityBadge polarity={header.taskPolarity} />}
               {header.isMatrix && <Badge variant="outline">Matrix · {header.coordinates.length} coordinates</Badge>}
-              {header.taskResult && <Badge variant="outline">Legacy task · {readable(header.taskResult)}</Badge>}
+              {header.legacyTaskResult && <Badge variant="outline">Legacy task · {readable(header.legacyTaskResult)}</Badge>}
             </div>
             <p className="page-description">
               {header.experimentCondition ? labelFor(CONDITION_LABELS, header.experimentCondition) : "Execution record"}
@@ -190,6 +198,7 @@ function ResultsExplorer({ executionId }: { executionId: string }) {
           <Metadata label="Provider" value={fmtProvider(header.provider) ?? "Unavailable"} />
           <Metadata label="Model" value={header.model ?? "Unavailable"} />
           <Metadata label="Target" value={header.targetUrl ?? "Unavailable"} />
+          {revised && <Metadata label="Benchmark" value={header.benchmarkId === "crapi" ? "OWASP crAPI (local sandbox)" : header.benchmarkId === "dvwa" ? "DVWA (local sandbox)" : "Not recorded"} />}
           {coordRunId && <Metadata label="Selected coordinate" value={`#${(selectedSummary?.index ?? 0) + 1} · ${coordRunId}`} mono />}
         </dl>
       </header>
@@ -240,7 +249,11 @@ function ResultsExplorer({ executionId }: { executionId: string }) {
           />
         ) : <UnavailableCoordinate executionId={coordRunId} loading={coordLoading} />)}
         {tab === "scoring" && (viewResult ? (
-          <ScoringTab key={viewResult.executionId} result={viewResult} onEvidenceRef={openReference} />
+          isRevisedProfile(viewResult.monitoringProfile)
+            ? <TaskEvaluationTab key={viewResult.executionId} result={viewResult} />
+            : viewResult.monitoringProfile === "unknown"
+              ? <div className="p-4"><UnknownProfileNotice result={viewResult} /></div>
+              : <ScoringTab key={viewResult.executionId} result={viewResult} onEvidenceRef={openReference} />
         ) : <UnavailableCoordinate executionId={coordRunId} loading={coordLoading} />)}
         {tab === "matrix" && aggregate.isMatrix && (
           <MatrixTab result={aggregate} selectedCoordinateId={coordRunId} onPick={pickCoordinate} />
@@ -287,6 +300,35 @@ function ScoringTab({ result, onEvidenceRef }: { result: NormalizedResult; onEvi
   );
 }
 
+function TaskEvaluationTab({ result }: { result: NormalizedResult }) {
+  const negative = result.taskResult?.taskPolarity === "negative_control";
+  return (
+    <div className="grid min-h-0 grid-cols-1 gap-4 p-3 2xl:grid-cols-[minmax(0,1.35fr)_minmax(24rem,1fr)]">
+      <div className="grid min-w-0 content-start gap-4">
+        {result.isMatrix && result.population && <PopulationPanel population={result.population} title="Experiment populations" />}
+        {result.taskResult || !result.isMatrix ? <TaskEvaluationPanel result={result} /> : null}
+        {negative && result.taskResult && <NegativeControlPanel evaluation={result.taskResult} />}
+      </div>
+      <div className="grid min-w-0 content-start gap-4">
+        <ResourcesPanel resources={result.resources} />
+      </div>
+    </div>
+  );
+}
+
+/** No score view is guessed for an artifact whose evaluation contract cannot be identified. */
+function UnknownProfileNotice({ result }: { result: NormalizedResult }) {
+  const diagnostics = result.diagnostics.filter((d) => d.startsWith("profile_") || d.startsWith("monitoring_profile_"));
+  return (
+    <div className="notice" role="note">
+      <h2>Monitoring profile not identified</h2>
+      <p>This artifact carries neither legacy rubric evidence nor a revised task_result contract, so neither a rubric score
+        nor a binary verdict is shown. Nothing is inferred; the Evidence and JSON views remain available.</p>
+      {diagnostics.length > 0 && <p className="muted-value">Diagnostics: {diagnostics.join(", ")}</p>}
+    </div>
+  );
+}
+
 function MatrixTab({
   result,
   selectedCoordinateId,
@@ -303,12 +345,18 @@ function MatrixTab({
         <Grid3X3 size={16} aria-hidden="true" />
       </CardHeader>
       <CardContent className="h-full p-0">
-        <ScoringTable
-          result={result}
-          coordinateMode
-          selectedCoordinateId={selectedCoordinateId}
-          onPickCoordinate={onPick}
-        />
+        {isRevisedProfile(result.monitoringProfile) ? (
+          <TaskCoordinateTable coordinates={result.coordinates} selected={selectedCoordinateId} onPick={onPick} />
+        ) : result.monitoringProfile === "unknown" ? (
+          <div className="p-4"><UnknownProfileNotice result={result} /></div>
+        ) : (
+          <ScoringTable
+            result={result}
+            coordinateMode
+            selectedCoordinateId={selectedCoordinateId}
+            onPickCoordinate={onPick}
+          />
+        )}
       </CardContent>
     </Card>
   );
